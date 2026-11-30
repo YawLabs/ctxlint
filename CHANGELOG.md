@@ -8,6 +8,8 @@ See [Versioning policy](#versioning-policy) below.
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-11-29
+
 ### Added
 
 - **Devin Desktop rule files.** Windsurf's successor reads `.devin/rules/*.md` and `.devin/global_rules.md` and still imports the legacy `.windsurf/` paths (docs.devin.ai, checked 2026-11-29). Both are now discovered as Windsurf context files: `.devin/rules/*.md` gets the same `trigger` frontmatter checks as `.windsurf/rules/*.md` and counts as always-loaded only for `trigger: always_on`, and `.devin/global_rules.md` is always-loaded.
