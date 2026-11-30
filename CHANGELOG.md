@@ -8,6 +8,16 @@ See [Versioning policy](#versioning-policy) below.
 
 ## [Unreleased]
 
+### Added
+
+- **Devin Desktop rule files.** Windsurf's successor reads `.devin/rules/*.md` and `.devin/global_rules.md` and still imports the legacy `.windsurf/` paths (docs.devin.ai, checked 2026-11-29). Both are now discovered as Windsurf context files: `.devin/rules/*.md` gets the same `trigger` frontmatter checks as `.windsurf/rules/*.md` and counts as always-loaded only for `trigger: always_on`, and `.devin/global_rules.md` is always-loaded.
+
+### Changed
+
+- **The `ctxlint` launcher's oam floor is now 0.22.0, up from 0.21.1.** `OAM_MIN` tracks the latest oam release. An oam host at 0.21.x or earlier now hands off or falls back to Node instead of running the CLI in-process. `verify:oam-floor` hosted `ctxlint serve` on oam 0.22.0 through `oam run` (initialize + tools/list, 7 tools) on 2026-11-29.
+- **Tested with Yaw MCP 1.1.18 or newer**, up from 1.1.13. The `@yawlabs/mcp-compliance` grader stays on `^0.20.4`, the range Yaw MCP 1.1.18 pins.
+- **Dev dependencies.** In-range updates: `@types/node` 26.6.11, `commander` 15.1.0, `eslint` 10.16.0, `glob` 14.0.6, `picomatch` 4.0.7, `prettier` 3.10.1, `simple-git` 4.1.0, `typescript-eslint` 8.74.0, `vite` 8.4.0, `vscode-languageserver` 10.1.2, `vscode-languageserver-textdocument` 1.0.16.
+
 ## [0.29.0] - 2026-11-23
 
 ### Security

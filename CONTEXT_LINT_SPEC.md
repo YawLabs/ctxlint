@@ -15,7 +15,7 @@ This specification defines a standard set of lint rules for validating AI agent 
 
 The specification includes:
 
-- A complete reference of context file formats across 16 AI coding clients (30 file patterns)
+- A complete reference of context file formats across 16 AI coding clients (32 file patterns)
 - 43 lint rules organized into 12 categories with defined severities
 - A machine-readable rule and format catalog ([`context-lint-rules.json`](./context-lint-rules.json))
 - Auto-fix definitions for rules that support automated correction
@@ -113,10 +113,12 @@ Every major AI coding client reads one or more context file formats. Some client
 
 #### Windsurf
 
-| File pattern           | Scope        | Notes                            |
-| ---------------------- | ------------ | -------------------------------- |
-| `.windsurfrules`       | Project root | Legacy format. Plain text.       |
-| `.windsurf/rules/*.md` | Rule-based   | Markdown rules with frontmatter. |
+| File pattern             | Scope        | Notes                                                                    |
+| ------------------------ | ------------ | ------------------------------------------------------------------------ |
+| `.windsurfrules`         | Project root | Legacy format. Plain text.                                               |
+| `.windsurf/rules/*.md`   | Rule-based   | Markdown rules with frontmatter. Legacy; Devin Desktop still imports it. |
+| `.devin/rules/*.md`      | Rule-based   | Devin Desktop (Windsurf's successor) rules, same frontmatter.            |
+| `.devin/global_rules.md` | Project root | Devin Desktop always-on rules file. Plain markdown.                      |
 
 **Frontmatter fields:** `trigger` (required, one of: `always_on`, `glob`, `manual`, `model_decision`).
 
@@ -500,9 +502,9 @@ Monitors context file size to help teams manage context window consumption.
 
 Reports token cost attributable to the **always-loaded** tier: files Claude Code (and similar agents) load into every session regardless of request. Complements `tokens` by surfacing which sections / files are costing budget every turn — and which inviolable rules need hook-based enforcement to actually bind.
 
-"Always-loaded" files, each tied to the tool that loads it: `CLAUDE.md`, `CLAUDE.local.md` and `.claude/CLAUDE.md` (Claude Code), `AGENTS.md` and `AGENTS.override.md` (Codex), `AGENT.md` (Amp), `GEMINI.md` (Gemini CLI), `.cursorrules` (Cursor), `.windsurfrules` (Windsurf), `.clinerules` (Cline), `.aiderules` (Aider), `.continuerules` (Continue), `.rules` (Zed), `.goosehints` and `.goose/instructions.md` (Goose), `replit.md` (Replit), `.github/copilot-instructions.md` (GitHub Copilot), `.junie/guidelines.md` (Junie).
+"Always-loaded" files, each tied to the tool that loads it: `CLAUDE.md`, `CLAUDE.local.md` and `.claude/CLAUDE.md` (Claude Code), `AGENTS.md` and `AGENTS.override.md` (Codex), `AGENT.md` (Amp), `GEMINI.md` (Gemini CLI), `.cursorrules` (Cursor), `.windsurfrules` and `.devin/global_rules.md` (Windsurf), `.clinerules` (Cline), `.aiderules` (Aider), `.continuerules` (Continue), `.rules` (Zed), `.goosehints` and `.goose/instructions.md` (Goose), `replit.md` (Replit), `.github/copilot-instructions.md` (GitHub Copilot), `.junie/guidelines.md` (Junie).
 
-Rules files count only in the agent rules directories: `.claude/rules/` (Claude Code), `.cursor/rules/` (Cursor), `.windsurf/rules/` (Windsurf), `.clinerules/` (Cline), `.continue/rules/` (Continue), `.aide/rules/` (Aide), `.amazonq/rules/` (Amazon Q), `.aiassistant/rules/` (JetBrains AI Assistant). Any other `rules/` directory does not. A rule there is on-demand when its frontmatter sets `paths:` or `globs:`, or (Windsurf) a `trigger` other than `always_on`; otherwise it is always-loaded. A Cursor rule (`.mdc`, or `.md` / `RULE.md` in `.cursor/rules/`) with `alwaysApply: true` is always-loaded and one with `alwaysApply: false` is on-demand; an `.mdc` rule without `alwaysApply: true` is on-demand. `.github/instructions/*` is always on-demand. An indented `---` does not close frontmatter.
+Rules files count only in the agent rules directories: `.claude/rules/` (Claude Code), `.cursor/rules/` (Cursor), `.windsurf/rules/` and `.devin/rules/` (Windsurf), `.clinerules/` (Cline), `.continue/rules/` (Continue), `.aide/rules/` (Aide), `.amazonq/rules/` (Amazon Q), `.aiassistant/rules/` (JetBrains AI Assistant). Any other `rules/` directory does not. A rule there is on-demand when its frontmatter sets `paths:` or `globs:`, or (Windsurf) a `trigger` other than `always_on`; otherwise it is always-loaded. A Cursor rule (`.mdc`, or `.md` / `RULE.md` in `.cursor/rules/`) with `alwaysApply: true` is always-loaded and one with `alwaysApply: false` is on-demand; an `.mdc` rule without `alwaysApply: true` is on-demand. `.github/instructions/*` is always on-demand. An indented `---` does not close frontmatter.
 
 | Rule ID                                | Severity | Trigger                                                                                                                                                                                                                                                                                                                                 | Message                                                                                                    |
 | -------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |

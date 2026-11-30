@@ -107,6 +107,18 @@ describe('isAlwaysLoaded', () => {
     expect(isAlwaysLoaded(makeFile({ relativePath: '.windsurf/rules/r.md', content }))).toBe(true);
   });
 
+  it('treats Devin Desktop .devin/rules/ like Windsurf rules, and global_rules.md as always-loaded', () => {
+    const on = '---\ntrigger: always_on\n---\n\nbody';
+    const manual = '---\ntrigger: manual\n---\n\nbody';
+    expect(isAlwaysLoaded(makeFile({ relativePath: '.devin/rules/r.md', content: on }))).toBe(true);
+    expect(isAlwaysLoaded(makeFile({ relativePath: '.devin/rules/r.md', content: manual }))).toBe(
+      false,
+    );
+    expect(isAlwaysLoaded(makeFile({ relativePath: '.devin/global_rules.md', content: 'x' }))).toBe(
+      true,
+    );
+  });
+
   it('treats Cursor .md rules with globs frontmatter as on-demand', () => {
     const content = '---\nglobs: "src/**/*.ts"\n---\n\nbody';
     expect(isAlwaysLoaded(makeFile({ relativePath: '.cursor/rules/r.md', content }))).toBe(false);

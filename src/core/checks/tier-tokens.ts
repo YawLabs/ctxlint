@@ -51,6 +51,7 @@ const ALWAYS_LOADED_NAMES: ReadonlyArray<{ name: string; tool: string }> = [
   { name: '.junie/guidelines.md', tool: 'Junie' },
   { name: '.junie/AGENTS.md', tool: 'Junie' },
   { name: '.goose/instructions.md', tool: 'Goose' },
+  { name: '.devin/global_rules.md', tool: 'Windsurf' },
 ];
 
 // The agent rules directories whose unscoped files load every session. Only
@@ -61,6 +62,7 @@ const RULES_DIRS: ReadonlyArray<{ dir: string; tool: string }> = [
   { dir: '.claude/rules/', tool: 'Claude Code' },
   { dir: '.cursor/rules/', tool: 'Cursor' },
   { dir: '.windsurf/rules/', tool: 'Windsurf' },
+  { dir: '.devin/rules/', tool: 'Windsurf' },
   { dir: '.clinerules/', tool: 'Cline' },
   { dir: '.continue/rules/', tool: 'Continue' },
   { dir: '.aide/rules/', tool: 'Aide' },
@@ -156,7 +158,7 @@ function classifyAlwaysLoaded(file: ParsedContextFile): AlwaysLoadedClass | null
     if (hasFrontmatterList(file.content, 'globs')) return null;
     // Windsurf rules carry an explicit activation mode; only always_on loads
     // every session (glob / manual / model_decision are on-demand).
-    if (dir === '.windsurf/rules/') {
+    if (dir === '.windsurf/rules/' || dir === '.devin/rules/') {
       const trigger = frontmatterScalar(file.content, 'trigger');
       if (trigger && trigger.toLowerCase() !== 'always_on') return null;
     }

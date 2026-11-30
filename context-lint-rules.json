@@ -292,7 +292,7 @@
       "category": "tier-tokens",
       "severity": "info",
       "description": "Reports the heaviest top-level sections in an always-loaded context file and suggests demoting the largest to an on-demand tier (skill, subagent, or memory).",
-      "trigger": "An always-loaded context file reaches or exceeds the tierBreakdown threshold (default 1000 tokens; the boundary is inclusive) and has headings. The top level is the shallowest heading level with at least 2 sections, else the shallowest level. Always-loaded: the project-wide files listed in CONTEXT_LINT_SPEC.md section 3.5; unscoped rules in an agent rules directory (.claude/rules, .cursor/rules, .windsurf/rules with trigger always_on or none, .clinerules/, .continue/rules, .aide/rules, .amazonq/rules, .aiassistant/rules); and Cursor rules with alwaysApply: true. Rules with paths:/globs:, Cursor rules with alwaysApply: false, .mdc rules without alwaysApply: true, and .github/instructions/* are on-demand.",
+      "trigger": "An always-loaded context file reaches or exceeds the tierBreakdown threshold (default 1000 tokens; the boundary is inclusive) and has headings. The top level is the shallowest heading level with at least 2 sections, else the shallowest level. Always-loaded: the project-wide files listed in CONTEXT_LINT_SPEC.md section 3.5; unscoped rules in an agent rules directory (.claude/rules, .cursor/rules, .windsurf/rules and .devin/rules with trigger always_on or none, .clinerules/, .continue/rules, .aide/rules, .amazonq/rules, .aiassistant/rules); and Cursor rules with alwaysApply: true. Rules with paths:/globs:, Cursor rules with alwaysApply: false, .mdc rules without alwaysApply: true, and .github/instructions/* are on-demand.",
       "message": "{N} tokens loaded every session — heaviest top-level section(s):",
       "fixable": false,
       "configurable": true,
@@ -389,7 +389,7 @@
         "windsurf-rules": "info"
       },
       "description": "File format requires or recommends frontmatter but none is present. Severity is per-format: warning for Cursor .mdc (frontmatter is required), info for Copilot instructions and Windsurf rules (frontmatter is optional/recommended).",
-      "trigger": "Cursor .mdc, Copilot .github/instructions/*.instructions.md, or Windsurf .windsurf/rules/*.md file has no --- frontmatter block.",
+      "trigger": "Cursor .mdc, Copilot .github/instructions/*.instructions.md, or Windsurf .windsurf/rules/*.md / .devin/rules/*.md file has no --- frontmatter block.",
       "message": "Cursor .mdc file is missing frontmatter",
       "messageVariants": [
         "Copilot instructions file has no frontmatter",
@@ -644,7 +644,12 @@
     {
       "id": "windsurf",
       "client": "Windsurf",
-      "patterns": [".windsurfrules", ".windsurf/rules/*.md"],
+      "patterns": [
+        ".windsurfrules",
+        ".windsurf/rules/*.md",
+        ".devin/rules/*.md",
+        ".devin/global_rules.md"
+      ],
       "type": "markdown",
       "frontmatter": "recommended for rules",
       "frontmatterFields": {

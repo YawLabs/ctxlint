@@ -152,6 +152,19 @@ describe('checkFrontmatter', () => {
       expect(issues.length).toBe(0);
     });
 
+    it('checks Devin Desktop .devin/rules/*.md with the same trigger rules', async () => {
+      // Devin Desktop (Windsurf's successor) reads .devin/rules/ first and still
+      // imports .windsurf/rules/; the trigger vocabulary is the same.
+      const bad = makeFile('.devin/rules/test.md', '---\ntrigger: sometimes\n---\nContent.');
+      const badIssues = await checkFrontmatter(bad, '/project');
+      expect(badIssues.find((i) => i.severity === 'error')?.message).toContain('trigger');
+      const good = makeFile('.devin/rules/test.md', '---\ntrigger: model_decision\n---\nContent.');
+      expect(await checkFrontmatter(good, '/project')).toEqual([]);
+      // global_rules.md is plain always-on markdown, not a frontmatter rule.
+      const global = makeFile('.devin/global_rules.md', 'Keep changes small.');
+      expect(await checkFrontmatter(global, '/project')).toEqual([]);
+    });
+
     it('warns when missing trigger field', async () => {
       const file = makeFile('.windsurf/rules/test.md', '---\nname: test\n---\nContent.');
       const issues = await checkFrontmatter(file, '/project');

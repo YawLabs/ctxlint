@@ -103,7 +103,7 @@ Useful if you want `ctxlint` available in every project without per-project setu
 | `AGENTS.md`, `AGENT.md`, `AGENTS.override.md`                                                        | AAIF / Multi-agent standard |
 | `.cursorrules`, `.cursor/rules/*.md`, `.cursor/rules/*.mdc`, `.cursor/rules/*/RULE.md`               | Cursor                      |
 | `.github/copilot-instructions.md`, `.github/instructions/*.md`, `.github/git-commit-instructions.md` | GitHub Copilot              |
-| `.windsurfrules`, `.windsurf/rules/*.md`                                                             | Windsurf                    |
+| `.windsurfrules`, `.windsurf/rules/*.md`, `.devin/rules/*.md`, `.devin/global_rules.md`              | Windsurf / Devin Desktop    |
 | `GEMINI.md`                                                                                          | Gemini CLI                  |
 | `.clinerules`, `.clinerules/*.md`                                                                    | Cline                       |
 | `.aiderules`                                                                                         | Aider                       |

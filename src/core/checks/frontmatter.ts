@@ -5,7 +5,7 @@ import { isFrontmatterFence } from '../../utils/markdown.js';
  * Validates YAML frontmatter in context files that require it:
  * - Cursor .mdc files: description, globs, alwaysApply
  * - Copilot .github/instructions/*.instructions.md: applyTo
- * - Windsurf .windsurf/rules/*.md: trigger
+ * - Windsurf .windsurf/rules/*.md and Devin Desktop .devin/rules/*.md: trigger
  */
 
 interface FrontmatterResult {
@@ -191,7 +191,10 @@ function isCopilotInstructions(file: ParsedContextFile): boolean {
 }
 
 function isWindsurfRule(file: ParsedContextFile): boolean {
-  return file.relativePath.includes('.windsurf/rules/') && file.relativePath.endsWith('.md');
+  // Devin Desktop (Windsurf's successor) reads `.devin/rules/*.md` with the
+  // same `trigger` frontmatter, and still imports the legacy `.windsurf/rules/`.
+  const rel = file.relativePath;
+  return (rel.includes('.windsurf/rules/') || rel.includes('.devin/rules/')) && rel.endsWith('.md');
 }
 
 // Windsurf's rules docs (docs.windsurf.com, now served from docs.devin.ai,

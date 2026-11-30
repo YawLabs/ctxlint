@@ -28,9 +28,12 @@ const CONTEXT_FILE_PATTERNS = [
   '.github/instructions/*.md',
   '.github/git-commit-instructions.md',
 
-  // Windsurf
+  // Windsurf (now Devin Desktop, which reads .devin/ first and still imports
+  // the legacy .windsurf/ paths)
   '.windsurfrules',
   '.windsurf/rules/*.md',
+  '.devin/rules/*.md',
+  '.devin/global_rules.md',
 
   // Gemini CLI
   'GEMINI.md',
@@ -87,6 +90,7 @@ const ALLOWED_DOT_DIRS = new Set([
   '.cursor',
   '.github',
   '.windsurf',
+  '.devin',
   '.clinerules',
   '.aide',
   '.amazonq',

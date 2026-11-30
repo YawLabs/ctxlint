@@ -56,6 +56,13 @@ describe('scanner', () => {
     expect(names.some((n) => n.includes('.windsurf/rules/'))).toBe(true);
   });
 
+  it('finds Devin Desktop .devin/rules/*.md and .devin/global_rules.md', async () => {
+    const files = await scanForContextFiles(path.join(FIXTURES, 'frontmatter'));
+    const names = files.map((f) => f.relativePath);
+    expect(names).toContain('.devin/rules/good-trigger.md');
+    expect(names).toContain('.devin/global_rules.md');
+  });
+
   it('finds .github/instructions/*.md files', async () => {
     const files = await scanForContextFiles(path.join(FIXTURES, 'frontmatter'));
     const names = files.map((f) => f.relativePath);
