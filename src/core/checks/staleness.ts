@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isOutsideRelative } from '../../utils/fs.js';
 import { isGitRepo, isShallowRepo, getFileLastCommit, getCommitActivity } from '../../utils/git.js';
@@ -42,6 +43,39 @@ function toRootKey(ref: string, file: ParsedContextFile, projectRoot: string): s
   return trailingSlash ? `${rel}/` : rel;
 }
 
+function realPath(p: string): string | undefined {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The projectRoot-relative, forward-slash path whose git history dates this
+ * context file. Normally the file itself. A symlink is the exception: git
+ * stores it as a blob holding only the target string, which never changes
+ * when the target is edited, so the link's own last commit is the commit that
+ * created it. `CLAUDE.md -> AGENTS.md` then read as stale the day after
+ * AGENTS.md was updated. A link is dated by its real target (real paths also
+ * see through a chain of links and a symlinked root, e.g. macOS /var ->
+ * /private/var). The target may sit above projectRoot -- a monorepo package's
+ * `CLAUDE.md -> ../../AGENTS.md` -- since git logs any pathspec inside the
+ * repo, not just inside its cwd; the caller falls back to the link's own path
+ * when git has no history for the target (outside the repo, untracked). A
+ * dangling link, or a target on another drive, keeps its own path.
+ */
+function historyPaths(file: ParsedContextFile, projectRoot: string): string[] {
+  const own = path.relative(projectRoot, file.filePath).replace(/\\/g, '/');
+  if (!file.isSymlink) return [own];
+  const realTarget = realPath(file.filePath);
+  const realRoot = realPath(projectRoot);
+  if (!realTarget || !realRoot) return [own];
+  const rel = path.relative(realRoot, realTarget);
+  if (rel === '' || path.isAbsolute(rel)) return [own];
+  return [rel.replace(/\\/g, '/'), own];
+}
+
 export async function checkStaleness(
   file: ParsedContextFile,
   projectRoot: string,
@@ -59,8 +93,11 @@ export async function checkStaleness(
     return issues;
   }
 
-  const relativePath = path.relative(projectRoot, file.filePath).replace(/\\/g, '/');
-  const lastCommit = await getFileLastCommit(projectRoot, relativePath);
+  let lastCommit = null;
+  for (const candidate of historyPaths(file, projectRoot)) {
+    lastCommit = await getFileLastCommit(projectRoot, candidate);
+    if (lastCommit) break;
+  }
 
   if (!lastCommit || isNaN(lastCommit.date.getTime())) {
     return issues; // Can't determine last modified, skip
