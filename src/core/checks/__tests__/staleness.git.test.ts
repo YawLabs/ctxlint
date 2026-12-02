@@ -175,6 +175,41 @@ describe('checkStaleness against real git', { timeout: 90000 }, () => {
       const file = { ...parsed(pkg, 'CLAUDE.md', ['src/index.js']), isSymlink: true };
       expect(await checkStaleness(file, pkg)).toEqual([]);
     });
+
+    it("falls back to the link's own history when the target is untracked", async (ctx) => {
+      // Only the link is committed; AGENTS.md exists on disk but git has no
+      // history for it, so the link is dated by its own (40-day-old) commit.
+      fs.writeFileSync(path.join(repo, 'AGENTS.md'), 'doc');
+      try {
+        fs.symlinkSync('AGENTS.md', path.join(repo, 'CLAUDE.md'), 'file');
+      } catch {
+        return ctx.skip();
+      }
+      await simpleGit(repo).add(['CLAUDE.md']);
+      await commitAt(40, 'link', { 'src/index.js': '0' });
+      for (let i = 1; i <= 6; i++) await commitAt(40 - i, `src ${i}`, { 'src/index.js': `${i}` });
+      const issues = await checkStaleness(link(), repo);
+      expect(issues).toHaveLength(1);
+      expect(issues[0].message).toMatch(/^Last updated 40 days ago\./);
+    });
+
+    it('follows a chain of links to the final target', async (ctx) => {
+      // CLAUDE.md -> AGENTS.md -> docs/RULES.md: neither link blob changes
+      // when RULES.md is edited, so a one-hop resolve would still read stale.
+      fs.mkdirSync(path.join(repo, 'docs'));
+      fs.writeFileSync(path.join(repo, 'docs', 'RULES.md'), 'doc');
+      try {
+        fs.symlinkSync('docs/RULES.md', path.join(repo, 'AGENTS.md'), 'file');
+        fs.symlinkSync('AGENTS.md', path.join(repo, 'CLAUDE.md'), 'file');
+      } catch {
+        return ctx.skip();
+      }
+      await simpleGit(repo).add(['docs/RULES.md', 'AGENTS.md', 'CLAUDE.md']);
+      await commitAt(40, 'doc + links', { 'src/index.js': '0' });
+      for (let i = 1; i <= 6; i++) await commitAt(40 - i, `src ${i}`, { 'src/index.js': `${i}` });
+      await commitAt(1, 'update RULES.md', { 'docs/RULES.md': 'doc, updated' });
+      expect(await checkStaleness(link(), repo)).toEqual([]);
+    });
   });
 
   it('skips a shallow clone instead of judging truncated history', async () => {
