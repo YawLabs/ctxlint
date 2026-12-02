@@ -8,6 +8,11 @@ See [Versioning policy](#versioning-policy) below.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A symlinked context file is dated by its target.** Git stores a symlink as a blob holding only the target path, which never changes when the target is edited, so `CLAUDE.md -> AGENTS.md` read as "last updated" at the commit that created the link and was reported stale right after `AGENTS.md` was updated (#93). The staleness check now uses the link's real target, following chains of links, including a target above the project root such as a monorepo package's `CLAUDE.md -> ../../AGENTS.md`. When git has no history for the target, the link's own history is used as before.
+- **A stale symlinked pair is reported once.** A full audit no longer repeats the target's staleness warning on a symlink alias of another discovered context file; the target carries it.
+
 ## [0.30.0] - 2026-11-29
 
 ### Added
