@@ -392,13 +392,26 @@ export async function runAudit(
     // projectRoot, package.json, the rest of the file tree and git state, not
     // just the file's own bytes, so a long-lived caller (the MCP server, the
     // LSP) must get exactly what a fresh process would.
+    // A symlink to another discovered context file (CLAUDE.md -> AGENTS.md)
+    // is the same file under a second name. Staleness dates a link by its
+    // target, so checking the alias would repeat the target's finding word
+    // for word; the target reports it once. Same alias rule as token totals.
+    const nonAliases = new Set(
+      withoutSymlinkAliases(
+        discovered.map((f) => ({ ...f, path: f.relativePath })),
+        projectRoot,
+      ).map((f) => f.relativePath),
+    );
     const parsed: ParsedContextFile[] = [];
     for (const discoveredFile of discovered) {
       const parseResult = parseContextFile(discoveredFile);
       parsed.push(parseResult);
+      const fileChecks = nonAliases.has(discoveredFile.relativePath)
+        ? activeChecks
+        : activeChecks.filter((c) => c !== 'staleness');
       const fr = toFileResult(
         parseResult,
-        await runSingleFileChecks(parseResult, projectRoot, activeChecks, thresholds, options),
+        await runSingleFileChecks(parseResult, projectRoot, fileChecks, thresholds, options),
       );
       fileResults.push(fr);
       contextResults.push(fr);

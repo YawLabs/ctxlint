@@ -440,6 +440,48 @@ describe('runAudit call-site wiring', () => {
     expect(aggregate).toEqual([]);
   });
 
+  it('reports a stale symlinked pair once, on the target, not again on the alias', async (ctx) => {
+    fs.writeFileSync(
+      path.join(root, 'AGENTS.md'),
+      '# Project\n\nSource lives in `src/index.js`.\n',
+    );
+    try {
+      fs.symlinkSync('AGENTS.md', path.join(root, 'CLAUDE.md'));
+    } catch {
+      return ctx.skip(); // no symlink privilege (Windows without developer mode)
+    }
+    const git = (args: string[], daysAgo?: number) => {
+      const when = daysAgo === undefined ? undefined : new Date(Date.now() - daysAgo * 864e5);
+      execFileSync('git', args, {
+        cwd: root,
+        env: when
+          ? {
+              ...process.env,
+              GIT_AUTHOR_DATE: when.toISOString(),
+              GIT_COMMITTER_DATE: when.toISOString(),
+            }
+          : process.env,
+      });
+    };
+    git(['init', '-q', '-b', 'main']);
+    git(['config', 'user.email', 'test@example.com']);
+    git(['config', 'user.name', 'Test']);
+    fs.mkdirSync(path.join(root, 'src'));
+    fs.writeFileSync(path.join(root, 'src', 'index.js'), '0');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'init'], 40);
+    for (let i = 1; i <= 3; i++) {
+      fs.writeFileSync(path.join(root, 'src', 'index.js'), `${i}`);
+      git(['commit', '-qam', `src ${i}`], 40 - i);
+    }
+
+    const result = await runAudit(root, ['staleness']);
+    const stale = result.files.flatMap((f) =>
+      f.issues.filter((i) => i.check === 'staleness').map(() => f.path),
+    );
+    expect(stale).toEqual(['AGENTS.md']);
+  });
+
   it('still fires tokens/aggregate for two distinct files (no false negative)', async () => {
     fs.writeFileSync(path.join(root, 'CLAUDE.md'), `# Rules\n\n${'Keep it short. '.repeat(40)}\n`);
     fs.writeFileSync(path.join(root, 'AGENTS.md'), `# Agents\n\n${'Be precise. '.repeat(40)}\n`);
