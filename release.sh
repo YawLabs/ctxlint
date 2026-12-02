@@ -217,7 +217,7 @@ sync_version_files() {
       # jq re-serialises the whole file in its own layout (an inline array
       # comes back one element per line), which prettier then rejects. Put it
       # back in the repo's format rather than depend on the two agreeing.
-      npx prettier --write server.json >/dev/null || fail "prettier could not format server.json"
+      "$BIN/prettier" --write server.json >/dev/null || fail "prettier could not format server.json"
       info "server.json synced to $VERSION"
     fi
   fi
@@ -245,6 +245,18 @@ sync_version_files() {
 # rather than a step to skip.
 
 TOTAL_STEPS=9
+
+# Local dev tools (tsc, prettier) run by path, never through `npx`. npm
+# 11.21.3 (bundled with Node 26.14.0) quotes the bin name when `npx` hands it
+# to cmd.exe on Windows (`"tsc"`), and cmd.exe then expands a quoted batch
+# file's `%~dp0` to the CURRENT directory instead of the shim's own: every
+# .cmd shim resolved `..\typescript\bin\tsc` one level above the repo and
+# failed with "Cannot find module", from Git Bash, PowerShell and cmd alike
+# (measured 2026-12-02; npm 11.20.0 on Node 26.13.1 passes the name unquoted
+# and works). From bash, the path below runs the POSIX shim, which locates
+# itself through $0 and involves neither npx nor cmd.exe. Relative to the
+# repo root, where pre-flight cd's.
+BIN=node_modules/.bin
 
 # ---- Resolve version ----
 VERSION="${1:-}"
@@ -274,6 +286,10 @@ command -v npm >/dev/null   || fail "npm not installed"
 command -v jq >/dev/null    || fail "jq not installed (step 4 syncs server.json with it)"
 command -v gh >/dev/null    || fail "gh not installed (step 7 creates the GitHub release with it)"
 command -v curl >/dev/null  || fail "curl not installed (steps 6-9 read the npm registry with it)"
+# The local tools this script runs by path (see BIN), present only after an install.
+for tool in tsc prettier; do
+  [ -x "$BIN/$tool" ] || fail "$BIN/$tool is missing -- run pnpm install first (this script does not install dependencies)"
+done
 [ -f CHANGELOG.md ]         || fail "CHANGELOG.md is missing -- step 4 writes the release entry there and step 7 takes the notes from it"
 
 npm whoami >/dev/null 2>&1 \
@@ -410,12 +426,13 @@ rm -f "$LINT_OUT"
 
 # Type-check. Previously a distinct step in the (now removed) GitHub Actions
 # ci.yml / release.yml -- release.sh is the sole quality gate now, so it runs
-# here. Invoked as `npx tsc` (not `pnpm run`) so the MINGW64-ARM `pnpm run`
-# exit-segfault (platform-windows.md) cannot touch it. The second run covers
-# the plain-JS files tsconfig.json does not: bin/ctxlint.mjs -- which ships --
-# scripts/ and build.mjs (checkJs; see tsconfig.scripts.json).
-npx tsc --noEmit
-npx tsc -p tsconfig.scripts.json
+# here. Invoked by path (not `pnpm run`) so the MINGW64-ARM `pnpm run`
+# exit-segfault (platform-windows.md) cannot touch it, and not through `npx`
+# either (see BIN). The second run covers the plain-JS files tsconfig.json
+# does not: bin/ctxlint.mjs -- which ships -- scripts/ and build.mjs (checkJs;
+# see tsconfig.scripts.json).
+"$BIN/tsc" --noEmit
+"$BIN/tsc" -p tsconfig.scripts.json
 info "Type-check passed (src/, plus bin/, scripts/ and build.mjs)"
 
 # =============================================================================
@@ -563,7 +580,7 @@ assert_changelog_promoted
 # NEXT release's test run instead (how a generated CHANGELOG entry once did).
 # pnpm-lock.yaml is prettier-ignored and compliance-badge.svg is no prettier
 # format, so neither is passed.
-npx prettier --check package.json CHANGELOG.md README.md .pre-commit-hooks.yaml server.json \
+"$BIN/prettier" --check package.json CHANGELOG.md README.md .pre-commit-hooks.yaml server.json \
   || fail "prettier rejects a file step 4 wrote -- see above. Nothing is committed yet; fix it, then re-run ./release.sh ${VERSION}."
 
 # Rebuild AFTER the bump: build.mjs bakes package.json's version into the
