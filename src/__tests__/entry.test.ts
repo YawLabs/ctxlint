@@ -581,7 +581,7 @@ describe('repo policy', () => {
   it('release.sh carries every gate the removed workflows ran, and publishes locally', () => {
     const releaseSh = fs.readFileSync(path.join(ROOT, 'release.sh'), 'utf-8');
     expect(releaseSh).toMatch(/pnpm run lint/);
-    expect(releaseSh).toMatch(/npx tsc --noEmit/);
+    expect(releaseSh).toMatch(/"\$BIN\/tsc" --noEmit/);
     expect(releaseSh).toMatch(/pnpm run build/);
     expect(releaseSh).toMatch(/pnpm run test:run/);
     // The workstation publish path specifically -- a plain `npm publish --access

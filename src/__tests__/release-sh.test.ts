@@ -227,17 +227,44 @@ describe.skipIf(!BASH)('release.sh CHANGELOG generation', () => {
   );
 });
 
+describe('release.sh local tools', () => {
+  // npm 11.21.3's npx quotes the bin name for cmd.exe, which then resolves a
+  // .cmd shim against the current directory: `npx tsc` died with "Cannot find
+  // module ...\typescript\bin\tsc" and stopped the v0.30.1 release at step 1.
+  it('never runs a tool through npx', () => {
+    expect(code(releaseSh)).not.toMatch(/\bnpx\b/);
+  });
+
+  it('runs local tools by path from the repo root', () => {
+    expect(code(releaseSh)).toMatch(/^BIN=node_modules\/\.bin$/m);
+  });
+
+  it('fails pre-flight, before anything is written, when a by-path tool is not installed', () => {
+    const tools = code(releaseSh)
+      .match(/"\$BIN\/([\w-]+)"/g)!
+      .map((m) => m.slice('"$BIN/'.length, -1));
+    expect(tools.length).toBeGreaterThan(0);
+    const checked = preflight()
+      .match(/for tool in ([^;]+); do/)![1]
+      .split(/\s+/);
+    for (const tool of new Set(tools)) expect(checked, tool).toContain(tool);
+    expect(preflight()).toContain('[ -x "$BIN/$tool" ] || fail');
+  });
+});
+
 describe('release.sh steps', () => {
   it('formats server.json after jq rewrites it', () => {
     const sync = code(between('sync_version_files() {', '\n}\n'));
     expect(sync).toContain('jq ');
-    expect(sync.indexOf('npx prettier --write server.json')).toBeGreaterThan(sync.indexOf('jq '));
+    expect(sync.indexOf('"$BIN/prettier" --write server.json')).toBeGreaterThan(
+      sync.indexOf('jq '),
+    );
   });
 
   it('re-reads the version at step 4 and prettier-checks what step 4 wrote', () => {
     const step4 = stepBody(4);
     expect(step4).toContain(`CURRENT_VERSION=$(node -p "require('./package.json').version")`);
-    expect(step4.indexOf('npx prettier --check')).toBeGreaterThan(
+    expect(step4.indexOf('"$BIN/prettier" --check')).toBeGreaterThan(
       step4.indexOf('assert_changelog_promoted'),
     );
   });
