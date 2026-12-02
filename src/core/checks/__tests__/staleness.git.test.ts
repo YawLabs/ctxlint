@@ -125,6 +125,58 @@ describe('checkStaleness against real git', { timeout: 90000 }, () => {
     expect(issues[0].detail).toBe('1 total commit to referenced paths since last update.');
   });
 
+  describe('a symlinked context file (CLAUDE.md -> AGENTS.md)', () => {
+    // Commits AGENTS.md plus a CLAUDE.md symlink to it, 40 days ago, then six
+    // commits to the referenced code. Returns false when this host cannot
+    // create a symlink (Windows without the privilege).
+    async function linkedRepo(): Promise<boolean> {
+      fs.writeFileSync(path.join(repo, 'AGENTS.md'), 'doc');
+      try {
+        fs.symlinkSync('AGENTS.md', path.join(repo, 'CLAUDE.md'), 'file');
+      } catch {
+        return false;
+      }
+      await simpleGit(repo).add(['AGENTS.md', 'CLAUDE.md']);
+      await commitAt(40, 'doc + link', { 'src/index.js': '0' });
+      for (let i = 1; i <= 6; i++) await commitAt(40 - i, `src ${i}`, { 'src/index.js': `${i}` });
+      return true;
+    }
+    const link = () => ({ ...parsed(repo, 'CLAUDE.md', ['src/index.js']), isSymlink: true });
+
+    it('is dated by its target, so an updated target is not stale (#93)', async (ctx) => {
+      if (!(await linkedRepo())) return ctx.skip();
+      // The edit lands on AGENTS.md; the CLAUDE.md link blob never changes.
+      await commitAt(1, 'update AGENTS.md', { 'AGENTS.md': 'doc, updated' });
+      expect(await checkStaleness(link(), repo)).toEqual([]);
+    });
+
+    it('still reports staleness when the target itself is stale', async (ctx) => {
+      if (!(await linkedRepo())) return ctx.skip();
+      const issues = await checkStaleness(link(), repo);
+      expect(issues).toHaveLength(1);
+      expect(issues[0].message).toContain('src/index.js has 6 commits since');
+    });
+
+    it('is dated by a target above projectRoot (monorepo package -> root AGENTS.md)', async (ctx) => {
+      fs.writeFileSync(path.join(repo, 'AGENTS.md'), 'doc');
+      fs.mkdirSync(path.join(repo, 'packages', 'foo'), { recursive: true });
+      try {
+        fs.symlinkSync('../../AGENTS.md', path.join(repo, 'packages', 'foo', 'CLAUDE.md'), 'file');
+      } catch {
+        return ctx.skip();
+      }
+      await simpleGit(repo).add(['AGENTS.md', 'packages/foo/CLAUDE.md']);
+      await commitAt(40, 'doc + link', { 'packages/foo/src/index.js': '0' });
+      for (let i = 1; i <= 6; i++) {
+        await commitAt(40 - i, `src ${i}`, { 'packages/foo/src/index.js': `${i}` });
+      }
+      await commitAt(1, 'update AGENTS.md', { 'AGENTS.md': 'doc, updated' });
+      const pkg = path.join(repo, 'packages', 'foo');
+      const file = { ...parsed(pkg, 'CLAUDE.md', ['src/index.js']), isSymlink: true };
+      expect(await checkStaleness(file, pkg)).toEqual([]);
+    });
+  });
+
   it('skips a shallow clone instead of judging truncated history', async () => {
     await commitAt(100, 'doc', { 'CLAUDE.md': 'doc', 'src/x.ts': 'a' });
     await commitAt(50, 'code 1', { 'src/x.ts': 'b' });
