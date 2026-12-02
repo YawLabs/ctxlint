@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { contextTokenTotal, runAudit } from '../audit.js';
+import { contextTokenTotal, runAudit, runAuditOnContent } from '../audit.js';
 import { applyFixes } from '../fixer.js';
 import { formatJson, formatSarif, formatText, formatTokenReport } from '../reporter.js';
 import { VERSION } from '../../version.js';
@@ -370,6 +370,41 @@ describe('runAudit secret redaction', () => {
   });
 });
 
+/** Runs git in `cwd`; with `daysAgo`, the author and committer dates are backdated. */
+function gitAt(cwd: string, args: string[], daysAgo?: number): void {
+  const when = daysAgo === undefined ? undefined : new Date(Date.now() - daysAgo * 864e5);
+  execFileSync('git', args, {
+    cwd,
+    stdio: 'pipe',
+    env: when
+      ? {
+          ...process.env,
+          GIT_AUTHOR_DATE: when.toISOString(),
+          GIT_COMMITTER_DATE: when.toISOString(),
+        }
+      : process.env,
+  });
+}
+
+/**
+ * Inits a repo at `root`, commits everything already written there 40 days
+ * ago, then three backdated commits to `srcRel`: any context file not touched
+ * since reads as stale against it.
+ */
+function commitStaleHistory(root: string, srcRel = 'src/index.js'): void {
+  gitAt(root, ['init', '-q', '-b', 'main']);
+  gitAt(root, ['config', 'user.email', 'test@example.com']);
+  gitAt(root, ['config', 'user.name', 'Test']);
+  fs.mkdirSync(path.dirname(path.join(root, srcRel)), { recursive: true });
+  fs.writeFileSync(path.join(root, srcRel), '0');
+  gitAt(root, ['add', '-A']);
+  gitAt(root, ['commit', '-q', '-m', 'init'], 40);
+  for (let i = 1; i <= 3; i++) {
+    fs.writeFileSync(path.join(root, srcRel), `${i}`);
+    gitAt(root, ['commit', '-qam', `src ${i}`], 40 - i);
+  }
+}
+
 describe('runAudit call-site wiring', () => {
   let root: string;
   const norm = (p: string) => p.replace(/\\/g, '/');
@@ -450,36 +485,65 @@ describe('runAudit call-site wiring', () => {
     } catch {
       return ctx.skip(); // no symlink privilege (Windows without developer mode)
     }
-    const git = (args: string[], daysAgo?: number) => {
-      const when = daysAgo === undefined ? undefined : new Date(Date.now() - daysAgo * 864e5);
-      execFileSync('git', args, {
-        cwd: root,
-        env: when
-          ? {
-              ...process.env,
-              GIT_AUTHOR_DATE: when.toISOString(),
-              GIT_COMMITTER_DATE: when.toISOString(),
-            }
-          : process.env,
-      });
-    };
-    git(['init', '-q', '-b', 'main']);
-    git(['config', 'user.email', 'test@example.com']);
-    git(['config', 'user.name', 'Test']);
-    fs.mkdirSync(path.join(root, 'src'));
-    fs.writeFileSync(path.join(root, 'src', 'index.js'), '0');
-    git(['add', '-A']);
-    git(['commit', '-q', '-m', 'init'], 40);
-    for (let i = 1; i <= 3; i++) {
-      fs.writeFileSync(path.join(root, 'src', 'index.js'), `${i}`);
-      git(['commit', '-qam', `src ${i}`], 40 - i);
-    }
+    commitStaleHistory(root);
 
     const result = await runAudit(root, ['staleness']);
     const stale = result.files.flatMap((f) =>
       f.issues.filter((i) => i.check === 'staleness').map(() => f.path),
     );
     expect(stale).toEqual(['AGENTS.md']);
+  });
+
+  it('still checks staleness on a link whose target is not a discovered context file', async (ctx) => {
+    // docs/guide.md matches no context-file pattern, so CLAUDE.md is the only
+    // file that can carry the finding: the alias skip must not swallow it.
+    fs.mkdirSync(path.join(root, 'docs'));
+    fs.writeFileSync(
+      path.join(root, 'docs', 'guide.md'),
+      '# Project\n\nSource lives in `src/index.js`.\n',
+    );
+    try {
+      fs.symlinkSync('docs/guide.md', path.join(root, 'CLAUDE.md'));
+    } catch {
+      return ctx.skip(); // no symlink privilege (Windows without developer mode)
+    }
+    commitStaleHistory(root);
+
+    const result = await runAudit(root, ['staleness']);
+    expect(result.files.map((f) => f.path)).toEqual(['CLAUDE.md']);
+    const stale = result.files.flatMap((f) =>
+      f.issues.filter((i) => i.check === 'staleness').map(() => f.path),
+    );
+    expect(stale).toEqual(['CLAUDE.md']);
+  });
+
+  it('dates a package link to a root AGENTS.md by its target in a single-file audit', async (ctx) => {
+    // runAudit from packages/foo never sees this link: the scanner drops a
+    // file whose real path leaves the project root. The single-file path
+    // (editor buffer / LSP) takes the file as given, so it is where a
+    // monorepo package link reaches the staleness check.
+    const pkg = path.join(root, 'packages', 'foo');
+    fs.mkdirSync(pkg, { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'AGENTS.md'),
+      '# Project\n\nSource lives in `src/index.js`.\n',
+    );
+    const link = path.join(pkg, 'CLAUDE.md');
+    try {
+      fs.symlinkSync('../../AGENTS.md', link);
+    } catch {
+      return ctx.skip(); // no symlink privilege (Windows without developer mode)
+    }
+    commitStaleHistory(root, 'packages/foo/src/index.js');
+    fs.appendFileSync(path.join(root, 'AGENTS.md'), 'Updated.\n');
+    gitAt(root, ['commit', '-qam', 'update AGENTS.md'], 1);
+
+    const result = await runAuditOnContent(link, fs.readFileSync(link, 'utf-8'), pkg, [
+      'staleness',
+    ]);
+    expect(result.files).toHaveLength(1);
+    expect(result.files[0].isSymlink).toBe(true);
+    expect(result.files[0].issues).toEqual([]);
   });
 
   it('still fires tokens/aggregate for two distinct files (no false negative)', async () => {
