@@ -31,12 +31,12 @@ afterEach(() => {
 });
 
 let clock = 0;
-function cmd(display: string, project = '/repo/a'): HistoryEntry {
+function cmd(display: string, project = '/repo/a', sessionId = 's1'): HistoryEntry {
   return {
     display,
     timestamp: ++clock,
     project,
-    sessionId: 's1',
+    sessionId,
     provider: 'claude-code',
   };
 }
@@ -210,5 +210,46 @@ describe('session/shared-temp-path', () => {
       ctx([cmd('copy pkg.json %TEMP%\\pkg.bak'), cmd('cp %TEMP%\\pkg.bak pkg.json')]),
     );
     expect(issues.length).toBeGreaterThan(0);
+  });
+
+  it('skips cp/mv flags: the destination after `-f` is the write', async () => {
+    const issues = await checkSharedTempPath(
+      ctx([cmd('cp -f package.json /tmp/pkg.bak'), cmd('cp -f /tmp/pkg.bak package.json')]),
+    );
+    expect(issues).toHaveLength(1);
+    expect(issues[0].detail).toContain('cp /tmp/pkg.bak');
+  });
+
+  it('does not record a flagged cp SOURCE as a write', async () => {
+    // `cp -f /tmp/x.bak a` used to capture `/tmp/x.bak` as the destination, so a
+    // later read of it looked like a backup-and-restore.
+    const issues = await checkSharedTempPath(
+      ctx([cmd('cp -f /tmp/x.bak package.json'), cmd('cat /tmp/x.bak')]),
+    );
+    expect(issues).toHaveLength(0);
+  });
+
+  it('skips cmd.exe switches on copy/move without eating a /tmp path', async () => {
+    const issues = await checkSharedTempPath(
+      ctx([cmd('copy /Y pkg.json /tmp/pkg.bak'), cmd('copy /tmp/pkg.bak pkg.json')]),
+    );
+    expect(issues).toHaveLength(1);
+  });
+
+  it('pairs a write and a read only within one session', async () => {
+    const issues = await checkSharedTempPath(
+      ctx([cmd('cp a /tmp/x.bak', '/repo/a', 's1'), cmd('cp /tmp/x.bak b', '/repo/a', 's2')]),
+    );
+    expect(issues).toHaveLength(0);
+  });
+
+  it('orders a write before a read on the same line by position', async () => {
+    const issues = await checkSharedTempPath(ctx([cmd('echo x >/tmp/a.txt && cat /tmp/a.txt')]));
+    expect(issues).toHaveLength(1);
+  });
+
+  it('does not treat a read earlier on the line as following a later write', async () => {
+    const issues = await checkSharedTempPath(ctx([cmd('cat /tmp/a.txt; echo x >/tmp/a.txt')]));
+    expect(issues).toHaveLength(0);
   });
 });

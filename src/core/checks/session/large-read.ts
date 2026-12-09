@@ -1,5 +1,5 @@
 import { isAbsolute, relative } from 'node:path';
-import { readProjectTranscript, turnsCarried } from '../../transcript.js';
+import { readProjectTranscript, truncationNote, turnsCarried } from '../../transcript.js';
 import type { TranscriptEvent } from '../../transcript.js';
 import type { LintIssue, SessionContext } from '../../types.js';
 
@@ -136,11 +136,11 @@ export async function checkLargeRead(ctx: SessionContext): Promise<LintIssue[]> 
       `(to the session's end or its next /compact). An estimate: tokens are counted with a ` +
       `proxy tokenizer, and a result's first re-send is a cache write rather than a read.`,
   ];
-  if (read.truncated) {
-    detail.push(
-      `Transcript read was capped (${read.filesRead} most recent transcripts, bounded line count): ` +
-        `these figures cover only what was read, so the real totals are higher.`,
-    );
+  // The shared note, so the wording (and its singular/plural) matches every
+  // other transcript rule's, plus what the cap means for these figures.
+  const note = truncationNote(read);
+  if (note) {
+    detail.push(`${note} These figures cover only what was read, so the real totals are higher.`);
   }
 
   return [

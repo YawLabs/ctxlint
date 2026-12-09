@@ -10,8 +10,21 @@ import { homeDir } from '../../../utils/claude-home.js';
  *   `~/path`           → expand to $HOME (POSIX node doesn't expand `~`)
  *   `/abs/path`        → absolute
  *   `./rel` / `rel.md` → project-root-relative
+ *   `/tmp/x`, `/var/tmp/x` → null: temp files are ephemeral by design, so one
+ *                       that is gone says nothing about the memory
+ *
+ * On win32 a POSIX-rooted path is Git Bash's view of the disk: `/c/Users/x` is
+ * `C:/Users/x`, and handing it to node as-is checks `C:\c\Users\x` (a false
+ * stale). Any other POSIX root (`/usr`, `/etc`) maps into the Git install
+ * directory, which cannot be located reliably, so it is skipped.
  */
 function resolveRef(ref: string, projectRoot: string): string | null {
+  if (/^\/(?:var\/)?tmp(?:\/|$)/.test(ref)) return null;
+  if (process.platform === 'win32' && /^\/(?![\/])/.test(ref)) {
+    const drive = /^\/([A-Za-z])(\/.*)?$/.exec(ref);
+    if (!drive) return null;
+    return resolve(`${drive[1].toUpperCase()}:${drive[2] ?? '/'}`);
+  }
   if (ref.startsWith('~/') || ref === '~') {
     // The same home the home-scoped scanners resolve (utils/claude-home.ts),
     // os.homedir() fallback included, so ~/ refs still resolve when neither

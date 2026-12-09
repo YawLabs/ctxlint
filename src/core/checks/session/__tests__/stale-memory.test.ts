@@ -196,6 +196,37 @@ describe('checkStaleMemory', () => {
   });
 });
 
+describe('checkStaleMemory -- temp and Git Bash paths', () => {
+  it('skips /tmp and /var/tmp refs: temp files are ephemeral, not stale', async () => {
+    mockExistsSync.mockReturnValue(false);
+    const ctx = makeCtx([makeMemory(['/tmp/pkg.bak', '/var/tmp/out.log'])]);
+    const issues = await checkStaleMemory(ctx);
+    expect(issues).toHaveLength(0);
+    expect(mockExistsSync).not.toHaveBeenCalled();
+  });
+
+  it.runIf(process.platform === 'win32')(
+    'reads a Git Bash /c/... ref as C:/... on Windows, not C:\\c\\...',
+    async () => {
+      mockExistsSync.mockImplementation((p) => String(p) === resolve('C:/Users/x/notes.md'));
+      const ctx = makeCtx([makeMemory(['/c/Users/x/notes.md'])]);
+      const issues = await checkStaleMemory(ctx);
+      expect(issues).toHaveLength(0);
+      expect(mockExistsSync).toHaveBeenCalledWith(resolve('C:/Users/x/notes.md'));
+    },
+  );
+
+  it.runIf(process.platform === 'win32')(
+    'skips other POSIX roots on Windows -- they map into the Git install dir',
+    async () => {
+      mockExistsSync.mockReturnValue(false);
+      const ctx = makeCtx([makeMemory(['/usr/local/bin/tool'])]);
+      const issues = await checkStaleMemory(ctx);
+      expect(issues).toHaveLength(0);
+    },
+  );
+});
+
 describe('checkStaleMemory -- project path containing an underscore', () => {
   it('scopes to the folded dir Claude Code creates (mcp_servers -> mcp-servers)', async () => {
     // Through the REAL matcher: the mock above would hide the encoding bug,

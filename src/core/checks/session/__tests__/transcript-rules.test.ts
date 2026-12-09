@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -399,6 +400,67 @@ describe('session/unverified-gate-claimed-clean: gate recognition', () => {
     expect(issues).toHaveLength(0);
   });
 
+  it('skips runner flags after a wrapper: `npx --yes biome check` is a lint gate', async () => {
+    const issues = await withProject(
+      [...silentGate('npx --yes biome check src/'), ...say('Lint is clean.')],
+      checkUnverifiedGateClaimedClean,
+    );
+    expect(issues).toHaveLength(1);
+    expect(issues[0].message).toContain("'lint'");
+  });
+
+  it('skips a wrapper flag that takes a value: `npx -p typescript tsc`', async () => {
+    const issues = await withProject(
+      [...gate('npx -p typescript tsc --noEmit', 'boom', true), ...say('Typecheck is clean.')],
+      checkUnverifiedGateClaimedClean,
+    );
+    expect(issues).toHaveLength(1);
+    expect(issues[0].message).toContain("'typecheck'");
+  });
+
+  it.each(['command -v eslint', 'command -V tsc', 'command -pv eslint'])(
+    'reads `%s` as a lookup, not a gate run',
+    async (cmd) => {
+      // A failed probe (the tool is absent) is not a failed lint gate.
+      const issues = await withProject(
+        [...gate(cmd, '', true), ...say('Lint is clean and typecheck is clean.')],
+        checkUnverifiedGateClaimedClean,
+      );
+      expect(issues).toHaveLength(0);
+    },
+  );
+
+  it('does not let a successful `command -v` probe end the scan for a real failure', async () => {
+    const issues = await withProject(
+      [
+        ...gate('eslint src/', 'boom', true),
+        ...bash('command -v eslint'),
+        ...say('Lint is clean.'),
+      ],
+      checkUnverifiedGateClaimedClean,
+    );
+    expect(issues).toHaveLength(1);
+    expect(issues[0].message).toContain("'lint'");
+  });
+
+  it('still reads `command eslint` (no lookup flag) as a lint gate', async () => {
+    const issues = await withProject(
+      [...gate('command eslint src/', 'boom', true), ...say('Lint is clean.')],
+      checkUnverifiedGateClaimedClean,
+    );
+    expect(issues).toHaveLength(1);
+  });
+
+  it('masks a leading assignment in the gate command it echoes', async () => {
+    const issues = await withProject(
+      [...gate('NPM_TOKEN=npm_abc123secret npm test', 'ERR', true), ...say('All tests pass.')],
+      checkUnverifiedGateClaimedClean,
+    );
+    expect(issues).toHaveLength(1);
+    expect(issues[0].detail).toContain('NPM_TOKEN=... npm test');
+    expect(issues[0].detail).not.toContain('npm_abc123secret');
+  });
+
   it('recognizes a package-manager script run in a chain', async () => {
     const issues = await withProject(
       [...gate('cd pkg && pnpm run test', 'ERR', true), ...say('All tests pass.')],
@@ -711,5 +773,125 @@ describe('session/default-branch-accumulation', () => {
     const repeated = Array.from({ length: 20 }, () => edit('/repo/x/same.ts')).flat();
     const issues = await withProject(repeated, checkDefaultBranchAccumulation);
     expect(issues).toHaveLength(0);
+  });
+
+  it('counts one file once whatever spelling the transcript used for it', async () => {
+    // Six files, each written under two spellings: six, below the threshold.
+    const twice = Array.from({ length: 6 }, (_, i) => [
+      ...edit(`/repo/x/dup${i}.ts`),
+      ...edit(`/repo/x/./sub/../dup${i}.ts`),
+    ]).flat();
+    const issues = await withProject(twice, checkDefaultBranchAccumulation);
+    expect(issues).toHaveLength(0);
+  });
+
+  it.runIf(process.platform === 'win32')(
+    'treats C:\\x\\a.ts and C:/x/a.ts as one file',
+    async () => {
+      const project = 'C:\\repo\\x';
+      const twice = Array.from({ length: 6 }, (_, i) => [
+        ...edit(`C:\\repo\\x\\dup${i}.ts`),
+        ...edit(`c:/repo/x/dup${i}.ts`),
+      ]).flat();
+      const issues = await withProject(twice, checkDefaultBranchAccumulation, project);
+      expect(issues).toHaveLength(0);
+    },
+  );
+
+  describe('against the live working tree', () => {
+    function git(cwd: string, ...args: string[]): void {
+      execFileSync('git', args, { cwd, stdio: 'ignore' });
+    }
+
+    /** A git repo with `n` committed files; returns its path. */
+    function repoWithFiles(n: number): string {
+      const dir = mkdtempSync(join(tmpdir(), 'ctxlint-dba-'));
+      roots.push(dir);
+      const hooks = join(dir, '.no-hooks');
+      mkdirSync(hooks);
+      git(dir, 'init', '-q');
+      for (let i = 0; i < n; i++)
+        writeFileSync(join(dir, `f${i}.ts`), `export const v${i} = ${i};\n`);
+      git(dir, 'add', '-A');
+      git(
+        dir,
+        '-c',
+        'user.name=t',
+        '-c',
+        'user.email=t@example.invalid',
+        '-c',
+        'commit.gpgsign=false',
+        '-c',
+        `core.hooksPath=${hooks}`,
+        'commit',
+        '-q',
+        '-m',
+        'init',
+      );
+      return dir;
+    }
+
+    const writes = (dir: string, n: number) =>
+      Array.from({ length: n }, (_, i) => edit(join(dir, `f${i}.ts`))).flat();
+
+    it('stays clean when the files were committed outside the transcript', async () => {
+      const dir = repoWithFiles(12);
+      const issues = await withProject(writes(dir, 12), checkDefaultBranchAccumulation, dir);
+      expect(issues).toHaveLength(0);
+    });
+
+    it('still flags when the files are dirty in the working tree', async () => {
+      const dir = repoWithFiles(12);
+      for (let i = 0; i < 12; i++) writeFileSync(join(dir, `f${i}.ts`), 'changed\n');
+      const issues = await withProject(writes(dir, 12), checkDefaultBranchAccumulation, dir);
+      expect(issues).toHaveLength(1);
+      expect(issues[0].message).toContain('12 files');
+    });
+
+    it('counts every write as dirty when an ancestor of the project is untracked', async () => {
+      // A new project inside an enclosing repo (a dotfiles repo at ~): git
+      // reports the untracked ancestor `a/` as one entry above the project.
+      const repo = repoWithFiles(1);
+      const project = join(repo, 'a', 'proj');
+      mkdirSync(project, { recursive: true });
+      const fresh = Array.from({ length: 11 }, (_, i) => {
+        writeFileSync(join(project, `n${i}.ts`), 'x\n');
+        return edit(join(project, `n${i}.ts`));
+      }).flat();
+      const issues = await withProject(fresh, checkDefaultBranchAccumulation, project);
+      expect(issues).toHaveLength(1);
+      expect(issues[0].message).toContain('11 files');
+    });
+
+    it('filters every session before picking the largest', async () => {
+      // Session A wrote 15 files that were later committed by hand; session B
+      // still has 11 dirty. A must not win the pick and then vanish.
+      const dir = repoWithFiles(26);
+      for (let i = 15; i < 26; i++) writeFileSync(join(dir, `f${i}.ts`), 'changed\n');
+      const sessionA = inSession('sA', writes(dir, 15));
+      const sessionB = inSession(
+        'sB',
+        Array.from({ length: 11 }, (_, i) => edit(join(dir, `f${15 + i}.ts`))).flat(),
+      );
+      const issues = await withProject(
+        [...sessionA, ...sessionB],
+        checkDefaultBranchAccumulation,
+        dir,
+      );
+      expect(issues).toHaveLength(1);
+      expect(issues[0].message).toContain('11 files');
+      expect(issues[0].detail).toContain('f15.ts');
+    });
+
+    it('counts a file inside an untracked directory as dirty', async () => {
+      const dir = repoWithFiles(1);
+      mkdirSync(join(dir, 'new'));
+      const fresh = Array.from({ length: 11 }, (_, i) => {
+        writeFileSync(join(dir, 'new', `n${i}.ts`), 'x\n');
+        return edit(join(dir, 'new', `n${i}.ts`));
+      }).flat();
+      const issues = await withProject(fresh, checkDefaultBranchAccumulation, dir);
+      expect(issues).toHaveLength(1);
+    });
   });
 });

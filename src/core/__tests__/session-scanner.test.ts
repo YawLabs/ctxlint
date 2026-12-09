@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { detectSiblings, mapWithConcurrency, readJsonlHistory } from '../session-scanner.js';
+import { encodeProjectDir } from '../session-parser.js';
 
 let tmpDir: string;
 
@@ -562,5 +563,37 @@ describe('scanSessionData needs', () => {
     expect(none.history).toEqual([]);
     expect(none.memories).toEqual([]);
     expect(none.siblings).toEqual([]);
+  });
+
+  it("reads only the current project's memory dirs when memories is 'current'", async () => {
+    const home = path.join(tmpDir, 'home');
+    const project = path.join(tmpDir, 'parent', 'my_proj');
+    fs.mkdirSync(project, { recursive: true });
+    const projects = path.join(home, '.claude', 'projects');
+    // The current project under both its exact and folded encodings, plus an
+    // unrelated project whose memory must not be read.
+    for (const dir of [encodeProjectDir(project), encodeProjectDir(project).replace(/_/g, '-')]) {
+      fs.mkdirSync(path.join(projects, dir, 'memory'), { recursive: true });
+      fs.writeFileSync(path.join(projects, dir, 'memory', 'm.md'), 'current memory');
+    }
+    fs.mkdirSync(path.join(projects, 'other', 'memory'), { recursive: true });
+    fs.writeFileSync(path.join(projects, 'other', 'memory', 'o.md'), 'other memory');
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    delete process.env.CLAUDE_CONFIG_DIR;
+    delete process.env.CODEX_HOME;
+
+    const { scanSessionData } = await import('../session-scanner.js');
+    const scoped = await scanSessionData(project, {
+      history: false,
+      memories: 'current',
+      siblings: false,
+    });
+    expect(scoped.memories.map((m) => m.projectDir).sort()).toEqual(
+      [encodeProjectDir(project), encodeProjectDir(project).replace(/_/g, '-')].sort(),
+    );
+
+    const all = await scanSessionData(project, { history: false, siblings: false });
+    expect(all.memories).toHaveLength(3);
   });
 });

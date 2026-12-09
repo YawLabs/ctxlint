@@ -6,12 +6,15 @@ import type { LintIssue, SessionContext } from '../../types.js';
 interface Scanned {
   display: string;
   timestamp: number;
+  sessionId: string;
 }
 
 /** Where a qualifying path was seen: the verb that touched it, and the path as written. */
 interface Touch {
   verb: string;
   path: string;
+  /** Offset of the path in its line, to order a line's touches as written. */
+  at: number;
 }
 
 /**
@@ -37,9 +40,10 @@ interface Touch {
  *
  * The pair is the signal, not either half. A scratch file that is never read back
  * cannot be clobbered into the workspace, and a read with no matching write is
- * consuming something another tool produced deliberately. Both halves in ONE
- * session is the motivating shape: the clobber comes from a concurrent session
- * in between, which the transcript of this one never shows.
+ * consuming something another tool produced deliberately. Both halves must be
+ * in ONE session (same session id), in order -- within a line, by position:
+ * the clobber comes from a concurrent session in between, which the transcript
+ * of this one never shows.
  *
  * Deliberately NOT flagged:
  *   - `mktemp` / `mktemp -d` output, and any path carrying a PID, `$$`, a random
@@ -98,10 +102,13 @@ const SCRATCH_DIR = /\/scratchpad(?:\/|$)/;
  */
 const WRITE_PATTERNS: Array<[RegExp, string]> = [
   [/>\s*(\S+)/, '>'], // shell redirect
-  [/\bcp\s+\S+\s+(\S+)/, 'cp'], // cp src dest
-  [/\bmv\s+\S+\s+(\S+)/, 'mv'],
-  [/\bcopy\s+\S+\s+(\S+)/, 'copy'],
-  [/\bmove\s+\S+\s+(\S+)/, 'move'],
+  // cp [flags] src dest. Flags are skipped as the grep/tail patterns do, or
+  // `cp -f a /tmp/x` misses the write and `cp -f /tmp/x a` records the SOURCE
+  // as a write (a false pair later).
+  [/\bcp\s+(?:-\S+\s+)*\S+\s+(\S+)/, 'cp'],
+  [/\bmv\s+(?:-\S+\s+)*\S+\s+(\S+)/, 'mv'],
+  [/\bcopy\s+(?:(?:-\S+|\/[A-Za-z-]{1,2})\s+)*\S+\s+(\S+)/, 'copy'],
+  [/\bmove\s+(?:(?:-\S+|\/[A-Za-z-]{1,2})\s+)*\S+\s+(\S+)/, 'move'],
   [/\btee\s+(\S+)/, 'tee'],
   [/writeFileSync\(\s*['"`]([^'"`]+)/, 'writeFileSync'],
   [/\bcurl\b[^|]*-o\s+(\S+)/, 'curl -o'],
@@ -109,8 +116,8 @@ const WRITE_PATTERNS: Array<[RegExp, string]> = [
 
 /** Commands that consume bytes from a path. */
 const READ_PATTERNS: Array<[RegExp, string]> = [
-  [/\bcp\s+(\S+)\s+\S+/, 'cp'],
-  [/\bcopy\s+(\S+)\s+\S+/, 'copy'],
+  [/\bcp\s+(?:-\S+\s+)*(\S+)\s+\S+/, 'cp'],
+  [/\bcopy\s+(?:(?:-\S+|\/[A-Za-z-]{1,2})\s+)*(\S+)\s+\S+/, 'copy'],
   [/\bcat\s+(\S+)/, 'cat'],
   [/\btype\s+(\S+)/, 'type'],
   [/\bsource\s+(\S+)/, 'source'],
@@ -165,8 +172,8 @@ function isFixedTempPath(candidate: string): boolean {
 function extract(line: string, patterns: Array<[RegExp, string]>): Touch[] {
   const found: Touch[] = [];
   for (const [re, verb] of patterns) {
-    for (const m of line.matchAll(new RegExp(re, 'g'))) {
-      if (m[1]) found.push({ verb, path: m[1] });
+    for (const m of line.matchAll(new RegExp(re, 'gd'))) {
+      if (m[1]) found.push({ verb, path: m[1], at: m.indices?.[1]?.[0] ?? m.index ?? 0 });
     }
   }
   return found;
@@ -185,10 +192,13 @@ function normalizeProject(p: string): string {
 export async function checkSharedTempPath(ctx: SessionContext): Promise<LintIssue[]> {
   const issues: LintIssue[] = [];
 
-  // Written paths, keyed by normalized path -> how it was written. A later
-  // write just refreshes the origin; what matters is that a write PRECEDED the
-  // read, which is what makes the value clobberable by another session.
-  const written = new Map<string, Touch>();
+  // Written paths, per session, keyed by normalized path -> how it was
+  // written. A later write just refreshes the origin; what matters is that a
+  // write PRECEDED the read in the SAME session, which is what makes the value
+  // clobberable by another session in between. A write in one session and a
+  // read in an unrelated later one is two independent uses of a name, not a
+  // backup-and-restore.
+  const writtenBySession = new Map<string, Map<string, Touch>>();
   const reported = new Set<string>();
 
   // The commands that matter are the ones the AGENT ran, and those live in the
@@ -204,10 +214,10 @@ export async function checkSharedTempPath(ctx: SessionContext): Promise<LintIssu
   const scanned: Scanned[] = [
     ...transcript.events
       .filter((e) => e.kind === 'command')
-      .map((e) => ({ display: e.text, timestamp: e.timestamp })),
+      .map((e) => ({ display: e.text, timestamp: e.timestamp, sessionId: e.sessionId })),
     ...ctx.history
       .filter((h) => h.project !== '' && normalizeProject(h.project) === currentNorm)
-      .map((h) => ({ display: h.display, timestamp: h.timestamp })),
+      .map((h) => ({ display: h.display, timestamp: h.timestamp, sessionId: h.sessionId })),
   ];
 
   // Scanned in order so "written, then read" is a real ordering rather than
@@ -220,10 +230,28 @@ export async function checkSharedTempPath(ctx: SessionContext): Promise<LintIssu
     // A `mktemp` anywhere on the line means the path in play is per-run, even if
     // a literal temp path also appears (e.g. `T=$(mktemp) && cp /tmp/x "$T"`).
     const usesMktemp = /\bmktemp\b/.test(line);
+    if (usesMktemp) continue;
+    let written = writtenBySession.get(entry.sessionId);
+    if (!written) {
+      written = new Map();
+      writtenBySession.set(entry.sessionId, written);
+    }
 
-    for (const read of extract(line, READ_PATTERNS)) {
-      if (usesMktemp || !isFixedTempPath(read.path)) continue;
-      const key = normalize(read.path);
+    // A line's touches in the order they appear, so `echo x >/tmp/a && cat
+    // /tmp/a` is a write then a read. At the same offset a read goes first.
+    const touches = [
+      ...extract(line, READ_PATTERNS).map((t) => ({ ...t, isWrite: false })),
+      ...extract(line, WRITE_PATTERNS).map((t) => ({ ...t, isWrite: true })),
+    ].sort((a, b) => a.at - b.at || Number(a.isWrite) - Number(b.isWrite));
+
+    for (const touch of touches) {
+      if (!isFixedTempPath(touch.path)) continue;
+      const key = normalize(touch.path);
+      if (touch.isWrite) {
+        written.set(key, touch);
+        continue;
+      }
+      const read = touch;
       const origin = written.get(key);
       if (!origin || reported.has(key)) continue;
       reported.add(key);
@@ -245,11 +273,6 @@ export async function checkSharedTempPath(ctx: SessionContext): Promise<LintIssu
           'overwritten by any concurrent session between the write and the read, ' +
           'and a restore then puts the wrong bytes into your workspace.',
       });
-    }
-
-    for (const write of extract(line, WRITE_PATTERNS)) {
-      if (usesMktemp || !isFixedTempPath(write.path)) continue;
-      written.set(normalize(write.path), write);
     }
   }
 

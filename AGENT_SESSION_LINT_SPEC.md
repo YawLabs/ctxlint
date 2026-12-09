@@ -250,7 +250,7 @@ Detects Claude Code memory entries that reference file paths which no longer exi
 1. Determine the current project's encoded path (see [Section 4](#4-implementing-this-specification) for encoding details).
 2. Read all `.md` files in the corresponding memory directory.
 3. Extract path references from each memory file using the same path extraction logic as context file linting (forward-slash-separated segments, relative paths, etc.).
-4. Check each extracted path against the project filesystem.
+4. Check each extracted path against the project filesystem. `~/` expands to the home directory. Paths under `/tmp/` or `/var/tmp/` are skipped on every platform: temp files are ephemeral by design, so one that is gone says nothing about the memory. On Windows, a Git Bash drive path (`/c/Users/x`) is checked as `C:/Users/x`, and any other POSIX-rooted path (`/usr/...`) is skipped -- it maps into the Git install directory, which cannot be located reliably.
 5. Flag memory files that reference 1+ paths that no longer exist.
 
 **Notes:**
@@ -274,7 +274,7 @@ Detects memory entries from different projects that have significant content ove
 1. Enumerate all memory files across all projects in `~/.claude/projects/*/memory/*.md`.
 2. Exclude `MEMORY.md` index files (these are auto-generated summaries, not authored memories).
 3. Exclude very short entries (fewer than 50 characters after stripping whitespace) -- too short for meaningful overlap comparison.
-4. Perform pairwise comparison of all remaining memory entries. Skip pairs from the same project, and skip pairs where neither side belongs to the current project -- without that scoping, every lint run from any repo would resurface the same unrelated cross-project duplicates.
+4. Perform pairwise comparison of all remaining memory entries. Skip pairs from the same project -- including two different directories that both encode the current project (the older exact encoding beside the current `_`-folded one, see [Section 4](#4-implementing-this-specification)) -- and skip pairs where neither side belongs to the current project -- without that scoping, every lint run from any repo would resurface the same unrelated cross-project duplicates.
 5. Compute line-level overlap percentage (same algorithm as `session/diverged-file`, with a slightly higher trivial-line floor: lines of 5 characters or fewer after trimming are excluded).
 6. Flag pairs with >60% overlap.
 
@@ -381,9 +381,9 @@ Detects a fixed, non-session-scoped temp path that the agent **writes** and late
 **Detection algorithm:**
 
 1. Take the current project's session history, sorted by timestamp so "written, then read" is a real ordering rather than mere co-occurrence.
-2. For each entry, extract write targets (shell redirect, `cp`/`mv`/`copy`/`move` destination, `tee`, `writeFileSync`, `curl -o`) and read sources (`cp`/`copy` source, `cat`, `type`, `source`, `tail`, `head`, `grep`, `diff`, `node|bash|sh|python <path>`, `readFileSync`, `<` redirect). A trailing `;`, `)`, `&` or `|` is stripped from each token.
+2. For each entry, extract write targets (shell redirect, `cp`/`mv`/`copy`/`move` destination, `tee`, `writeFileSync`, `curl -o`) and read sources (`cp`/`copy` source, `cat`, `type`, `source`, `tail`, `head`, `grep`, `diff`, `node|bash|sh|python <path>`, `readFileSync`, `<` redirect). Option flags after `cp`/`mv` (`-f`) and `copy`/`move` (`/Y`, `-Force`) are skipped, so they are never taken for the source or destination. A trailing `;`, `)`, `&` or `|` is stripped from each token. Within one entry, writes and reads are taken in the order they appear on the line, so `echo x >/tmp/a && cat /tmp/a` is a write followed by a read.
 3. A candidate qualifies only if it sits under a shared temp root (`/tmp`, `/var/tmp`, `$TMPDIR`, `$TEMP`, `$TMP`, `%TEMP%`, `C:/Users/*/AppData/Local/Temp`, `Windows/Temp`, and their `/c/...` forms) AND carries no per-run component (`$$`, `$pid`, `$RANDOM`, a session id, `mktemp` anywhere on the line, a literal UUID or a 16+ character hex run in the path) AND is not under a `scratchpad` directory.
-4. Emit an error when a qualifying read is preceded by a qualifying write of the same normalized path. Report each path once. The detail reads `Written by: <verb> <path>` / `Read by: <verb> <path>` (no command text), plus a note when the read was capped.
+4. Emit an error when a qualifying read is preceded by a qualifying write of the same normalized path **in the same session** (same session id). A write in one session and a read in an unrelated later one are two independent uses of a name, not a backup-and-restore. Report each path once. The detail reads `Written by: <verb> <path>` / `Read by: <verb> <path>` (no command text), plus a note when the read was capped.
 
 **Notes:**
 
@@ -412,7 +412,7 @@ Detects a session that asserts a quality gate **passed** while that gate's own i
 2. Find gate invocations: the invoked program (`biome`/`eslint`/`ruff`/... lint, `tsc`/`vue-tsc` typecheck, `vitest`/`jest`/`pytest`/... test, build tools), an npm/pnpm/yarn/bun script, a `make` target, or a `cargo`/`go` subcommand -- not any occurrence of the word. A gate is unverified when it crashed, its result was flagged `is_error`, or it produced neither stdout nor stderr. On a run flagged `is_error`, a crash signature anywhere in the output counts; on any other run only a line-anchored crash banner counts (`Segmentation fault`, `FATAL ERROR:`, `(core dumped)`, exit code `3221225477` / `0xC0000005`, `npm error code 3221225477`), since a `| tail` can hide the status but a passing run's output can name a test `handles segfault in child`. Empty output counts only for tools that are not silent on success: `tsc`, `vue-tsc` and `eslint` print nothing on a clean run and are exempt.
 3. Scan forward up to 12 events for agent prose asserting that gate passed (`clean`, `passing`, `all green`, `no violations`, `0 errors`). The claim must name the failed gate (or no other gate), and another gate's noun does not pair with the pass word (`test helper and lint is clean` is a lint claim, not a test claim; a coordinated list such as `build and tests pass` counts for each gate; `build` and `types` end a test claim only with their own verb, as in `the build is clean`). It must not be negated, and must not be stated intent (`make` is intent only in verb position, so a claim naming `make lint` is reported).
 4. Stop the scan early if the same gate is re-run — a later invocation supersedes the failed one — or if the prose labels the state honestly.
-5. Emit a warning per gate when a claim is found. The detail quotes the gate command and the claim, plus a note when the transcript read was capped.
+5. Emit a warning per gate when a claim is found. The detail quotes the gate command's head only (its first words, with `NAME=value` assignments, URL userinfo and credential-flag values masked, the same form `session/consecutive-repeat` uses) and the claim, plus a note when the transcript read was capped.
 
 **Notes:**
 
@@ -438,9 +438,10 @@ Detects a session that accumulates edits on the repo's **default branch** withou
 
 1. Read the project transcript (see §3, "Data sources") and order events by timestamp.
 2. Track the branch from the `gitBranch` stamp the harness writes on each record.
-3. Accumulate distinct written paths inside the project (`Write`/`Edit`/`NotebookEdit`) while the branch is a default branch. Each session accumulates separately.
+3. Accumulate distinct written paths inside the project (`Write`/`Edit`/`NotebookEdit`) while the branch is a default branch. Each session accumulates separately. Paths are compared resolved, with `/` and `\` equal and (on Windows) case-insensitively, so one file written as `C:\x\a.ts` and `C:/x/a.ts` counts once.
 4. Reset on a successful `git commit` (excluding `--dry-run`; a failed, `is_error` commit does not reset, except a chained `git commit ... && git push` whose full output carries git's `[branch sha]` commit line: the commit landed even though the push failed), which clears every session's count. Reset at once on creating a branch (`checkout -b/-B/--orphan`, `switch -c/-C/--create/--force-create/--orphan`, `worktree add`). A plain `git switch <x>` / `git checkout <x>` resets only when the session's next branch stamp is off the default branch. An operand naming an existing file is never a branch move (`git checkout package.json`, `checkout -- <path>`), and a failed checkout does not reset.
-5. Emit a warning when the accumulated count reaches 10. The message names the branch the writes landed on.
+5. When the largest accumulation reaches 10 and the project is a git repository, confirm it against the live working tree (`git --no-optional-locks status --porcelain`, read-only): files the transcript left pending but that are clean now (committed by hand, or by a session outside the capped read) are dropped. If git cannot be asked (not a repository, git missing, timeout), the transcript's count stands.
+6. Emit a warning when the remaining count reaches 10. The message names the branch the writes landed on.
 
 **Notes:**
 
@@ -548,7 +549,7 @@ Session rules read two distinct sources, and the difference decides what a rule 
 
 **`~/.claude/projects/<encoded-project>/<uuid>.jsonl`** is the session **transcript**. It carries `tool_use` blocks with their inputs, the matching `tool_result` with `is_error` and output, and a `gitBranch` stamp on assistant records. Every rule whose signal is _what the agent did_ — the command it ran, the gate that crashed, the branch the edits landed on — needs this source; a rule built on `history.jsonl` alone would be inert against them.
 
-Transcript reads are scoped to the **current project** and bounded (most recent 5 transcripts, 200,000 lines), because the corpus on a working machine reaches hundreds of megabytes across a hundred-plus project directories. When the line cap is hit, the newest lines are kept (the tail of the file that overran it). The bound is reported rather than applied silently, so a check cannot report "clean" off a truncated read. Both sources live under `$CLAUDE_CONFIG_DIR` instead of `~/.claude` when that is set.
+Transcript reads are scoped to the **current project** and bounded (most recent 5 transcripts, 200,000 lines), because the corpus on a working machine reaches hundreds of megabytes across a hundred-plus project directories. When the line cap is hit, the newest lines are kept (the tail of the file that overran it). The project's candidate directories (see [Section 4](#4-implementing-this-specification)) are deduplicated by filesystem identity before listing: on a case-insensitive filesystem the `c--...` and `C--...` spellings name one directory, and each transcript is read once. The bound is reported rather than applied silently, so a check cannot report "clean" off a truncated read. Both sources live under `$CLAUDE_CONFIG_DIR` instead of `~/.claude` when that is set.
 
 **`$CODEX_HOME/history.jsonl`** (default `~/.codex`) is Codex CLI's typed history: `{session_id, ts, text}` per line, `ts` in Unix seconds, and no project path.
 

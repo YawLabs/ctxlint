@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import type { HistoryEntry, LintIssue, SessionContext } from '../../types.js';
+import { commandHead } from './shared/command-head.js';
 
 const CONSECUTIVE_THRESHOLD = 3;
 const CYCLE_REPEAT_THRESHOLD = 2;
@@ -126,43 +127,6 @@ function isCommandShaped(display: string): boolean {
   return false;
 }
 
-/** A `NAME=value` shell assignment word. */
-const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=\S*$/;
-/** Flags whose value is a credential (`curl -u user:pw`, `--token x`). */
-const CREDENTIAL_FLAG = /^(?:-u|-p|--user|--password|--passwd|--token|--auth|--api-key|--secret)$/;
-
-/**
- * The part of a command shown in a finding: its first three words, at most 60
- * characters. Enough to recognise the command; its arguments can carry
- * secrets (`-b <token>`) or the rest of a pasted prompt, and the finding does
- * not need them. Credentials that can still fall inside those words are
- * masked: every `NAME=value` assignment is shown as `NAME=...` (leading ones
- * do not count toward the three words), URL userinfo as `scheme://...@`, and
- * the value of a credential flag (`-u user:pw`, `--token=x`) as `...`.
- */
-function commandHead(command: string): string {
-  let words = command.trim().split(/\s+/);
-  const bang = words[0]?.startsWith('!') ? '!' : '';
-  if (bang) words = [words[0].slice(1), ...words.slice(1)].filter((w) => w !== '');
-  let i = 0;
-  while (i < words.length && ASSIGNMENT.test(words[i])) i++;
-  const shown = words.slice(0, i + 3).map((w, k, arr) => {
-    if (k > 0 && CREDENTIAL_FLAG.test(arr[k - 1])) return '...';
-    const assign = ASSIGNMENT.exec(w);
-    if (assign) return `${assign[1]}=...`;
-    const flag = /^(-{1,2}[A-Za-z][\w-]*)=/.exec(w);
-    if (flag && CREDENTIAL_FLAG.test(flag[1])) return `${flag[1]}=...`;
-    return w.replace(/(\b[A-Za-z][\w+.-]*:\/\/)[^/\s@]*@/g, '$1...@');
-  });
-  let head = bang + shown.join(' ');
-  let cut = words.length > i + 3;
-  if (head.length > 60) {
-    head = head.slice(0, 57);
-    cut = true;
-  }
-  return cut ? `${head}...` : head;
-}
-
 /**
  * Detect consecutive runs of the same command.
  * Returns each run's command, repeat count, and [startIdx, endIdx) span so
@@ -246,10 +210,15 @@ function findCyclicPatterns(
   return results;
 }
 
-/** Mints a value equal to no other, standing in for a non-command entry. */
-let breakerSeq = 0;
+/**
+ * Mints values equal to no other in one audit, standing in for non-command
+ * entries. One per `toSessionSegments` call, so the count never outlives it.
+ */
+interface BreakerSeq {
+  n: number;
+}
 
-function splitAtGaps(group: HistoryEntry[]): string[][] {
+function splitAtGaps(group: HistoryEntry[], breakers: BreakerSeq): string[][] {
   const segments: string[][] = [];
   let seg: string[] = [];
   for (let k = 0; k < group.length; k++) {
@@ -262,7 +231,7 @@ function splitAtGaps(group: HistoryEntry[]): string[][] {
     // the user stepped in) but can never match anything, so it neither forms
     // a run nor a cycle of its own.
     const d = group[k].display;
-    seg.push(isCommandShaped(d) ? d : `\u0000prompt:${++breakerSeq}`);
+    seg.push(isCommandShaped(d) ? d : `\u0000prompt:${++breakers.n}`);
   }
   segments.push(seg);
   return segments;
@@ -299,6 +268,7 @@ function toSessionSegments(entries: HistoryEntry[]): {
     else byGroup.set(key, [e]);
   }
 
+  const breakers: BreakerSeq = { n: 0 };
   const sessionSegments: string[][] = [];
   // `entries` arrives timestamp-sorted, so per-provider insertion order keeps
   // each one-shot list chronological without a re-sort.
@@ -311,12 +281,12 @@ function toSessionSegments(entries: HistoryEntry[]): {
       else oneShotsByProvider.set(e.provider, [e]);
       continue;
     }
-    sessionSegments.push(...splitAtGaps(group));
+    sessionSegments.push(...splitAtGaps(group, breakers));
   }
 
   const mergedOneShotSegments: string[][] = [];
   for (const list of oneShotsByProvider.values()) {
-    mergedOneShotSegments.push(...splitAtGaps(list));
+    mergedOneShotSegments.push(...splitAtGaps(list, breakers));
   }
 
   return { sessionSegments, mergedOneShotSegments };

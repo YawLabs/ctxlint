@@ -1,8 +1,7 @@
 import { readdir, stat } from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { dirname, join, resolve } from 'node:path';
-import { existsSync } from 'node:fs';
 import { simpleGit } from 'simple-git';
 import type {
   AgentProvider,
@@ -11,10 +10,10 @@ import type {
   SessionContext,
   SiblingRepo,
 } from './types.js';
-import { parseMemoryFile } from './session-parser.js';
+import { parseMemoryFile, projectDirMatchesPath } from './session-parser.js';
 import { stripBom } from '../utils/fs.js';
 import { claudeConfigDir, codexHomeDir, homeDir } from '../utils/claude-home.js';
-import { currentGitOrg } from './sibling-org.js';
+import { currentGitOrg, githubOrgFromRemote } from './sibling-org.js';
 
 /** A known agent data directory and its provider. */
 interface AgentDir {
@@ -233,9 +232,12 @@ async function readCodexHistory(): Promise<HistoryEntry[]> {
 }
 
 /**
- * Read all Claude Code memory files across all projects.
+ * Read Claude Code memory files: every project's, or with `onlyProject` just
+ * the project dirs that encode that path (all of its `projectDirCandidates`
+ * forms). Most memory checks look only at the current project; parsing every
+ * other project's memory for them is wasted I/O.
  */
-async function readClaudeMemories(): Promise<MemoryEntry[]> {
+async function readClaudeMemories(onlyProject?: string): Promise<MemoryEntry[]> {
   const configDir = claudeConfigDir();
   if (!configDir) return [];
   const projectsDir = join(configDir, 'projects');
@@ -245,6 +247,7 @@ async function readClaudeMemories(): Promise<MemoryEntry[]> {
   const projectDirs = await readdir(projectsDir).catch(() => []);
 
   for (const projDir of projectDirs) {
+    if (onlyProject !== undefined && !projectDirMatchesPath(projDir, onlyProject)) continue;
     const memoryDir = join(projectsDir, projDir, 'memory');
     if (!existsSync(memoryDir)) continue;
 
@@ -406,8 +409,8 @@ async function resolveSibling(c: {
     const origin = remotes.find((r) => r.name === 'origin');
     if (origin?.refs?.fetch) {
       sibling.gitRemoteUrl = origin.refs.fetch;
-      const orgMatch = origin.refs.fetch.match(/github\.com[:/]([^/]+)\//);
-      if (orgMatch) sibling.gitOrg = orgMatch[1];
+      const org = githubOrgFromRemote(origin.refs.fetch);
+      if (org) sibling.gitOrg = org;
     }
   } catch {
     // not a git repo or no remote
@@ -425,7 +428,12 @@ async function resolveSibling(c: {
  */
 export interface SessionDataNeeds {
   history?: boolean;
-  memories?: boolean;
+  /**
+   * `'current'` reads only the current project's memory dirs: enough for
+   * every memory check except `session/duplicate-memory`, which compares
+   * against other projects' memories and needs `true`.
+   */
+  memories?: boolean | 'current';
   siblings?: boolean;
 }
 
@@ -437,6 +445,7 @@ export async function scanSessionData(
   needs: SessionDataNeeds = {},
 ): Promise<SessionContext> {
   const providers = detectProviders();
+  const currentProject = resolve(projectRoot).replace(/\\/g, '/');
   const { history = true, memories: wantMemories = true, siblings: wantSiblings = true } = needs;
 
   // Read history from all installed providers in parallel
@@ -446,7 +455,9 @@ export async function scanSessionData(
 
   const [histories, memories, siblings] = await Promise.all([
     Promise.all(historyPromises).then((arrays) => arrays.flat()),
-    wantMemories && providers.includes('claude-code') ? readClaudeMemories() : Promise.resolve([]),
+    wantMemories && providers.includes('claude-code')
+      ? readClaudeMemories(wantMemories === 'current' ? currentProject : undefined)
+      : Promise.resolve([]),
     wantSiblings ? detectSiblings(projectRoot) : Promise.resolve([] as SiblingRepo[]),
   ]);
 
@@ -460,7 +471,7 @@ export async function scanSessionData(
     history: histories,
     memories,
     siblings,
-    currentProject: resolve(projectRoot).replace(/\\/g, '/'),
+    currentProject,
     providers,
   };
 }

@@ -1,5 +1,7 @@
+import { execFile } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { isOutsideRelative } from '../../../utils/fs.js';
 import { COMMIT_SUMMARY_LINE, readProjectTranscript, truncationNote } from '../../transcript.js';
 import type { TranscriptEvent } from '../../transcript.js';
@@ -28,7 +30,12 @@ import type { LintIssue, SessionContext } from '../../types.js';
  * Only writes inside the project count: a session's scratchpad, its memory
  * files under the Claude config dir and edits to sibling repos are not this
  * repo's working tree. Each session accumulates on its own, so a new session
- * starts empty.
+ * starts empty. A file written under two spellings (`C:\\x\\a.ts`, `C:/x/a.ts`)
+ * counts once.
+ *
+ * The end state is confirmed against the live working tree when the project is
+ * a git repo: files the transcript left pending but that `git status` shows
+ * clean (committed by hand, or by a session outside the read) do not count.
  */
 
 /** Branch names treated as the shared default. */
@@ -102,18 +109,82 @@ function branchMove(cmd: string, project: string): 'created' | 'maybe' | null {
   return move;
 }
 
+/**
+ * A path as a comparison key: resolved, forward slashes, case-folded on win32.
+ * `C:\\x\\a.ts` and `C:/x/a.ts` are one file and must count once.
+ */
+function pathKey(p: string, base?: string): string {
+  const slashed = (base === undefined ? resolve(p) : resolve(base, p)).replace(/\\/g, '/');
+  return process.platform === 'win32' ? slashed.toLowerCase() : slashed;
+}
+
 /** True when `path` lies inside `project` (separator- and, on win32, case-insensitive). */
 function inProject(path: string, project: string): boolean {
-  const norm = (p: string) => {
-    const slashed = resolve(p).replace(/\\/g, '/');
-    return process.platform === 'win32' ? slashed.toLowerCase() : slashed;
-  };
-  const rel = relative(norm(project), norm(path));
+  const rel = relative(pathKey(project), pathKey(path));
   return rel !== '' && !isOutsideRelative(rel);
 }
 
+const execFileAsync = promisify(execFile);
+
+/**
+ * Keys (see `pathKey`) of the files the project's working tree has dirty right
+ * now, or null when that cannot be told (not a git repo, git missing, slow).
+ * An untracked directory comes back as one entry ending in `/`.
+ *
+ * Read-only: `--no-optional-locks` keeps status from refreshing the index, so
+ * it never contends with a concurrent session's git command.
+ */
+async function liveDirty(project: string): Promise<{ files: Set<string>; dirs: string[] } | null> {
+  const opts = {
+    cwd: project,
+    env: { ...process.env, LC_ALL: 'C', LANG: 'C', LANGUAGE: 'C' },
+    timeout: 10_000,
+    windowsHide: true,
+  };
+  try {
+    // Status paths are relative to the repo root. They are re-based onto the
+    // project path as given (via the project's prefix inside the repo), not
+    // onto `--show-toplevel`: that one is symlink-resolved (macOS `/var` ->
+    // `/private/var`) and would never match the transcript's spelling.
+    const prefix = (
+      await execFileAsync('git', ['rev-parse', '--show-prefix'], opts)
+    ).stdout.replace(/\r?\n$/, '');
+    const { stdout } = await execFileAsync(
+      'git',
+      ['--no-optional-locks', 'status', '--porcelain=v1', '-z'],
+      { ...opts, maxBuffer: 16 * 1024 * 1024 },
+    );
+    const files = new Set<string>();
+    const dirs: string[] = [];
+    const entries = stdout.split('\0');
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (e.length < 4) continue;
+      // A rename/copy (`R`/`C`) is followed by its source path as its own entry.
+      if (/[RC]/.test(e.slice(0, 2))) i++;
+      const path = e.slice(3);
+      // An untracked directory at or above the project (a new project inside an
+      // enclosing repo, e.g. a dotfiles repo at ~) collapses to one entry that
+      // covers every file in the project.
+      if (path.endsWith('/') && prefix.startsWith(path)) {
+        dirs.push(`${pathKey(project)}/`);
+        continue;
+      }
+      // Outside the project (elsewhere in an enclosing repo): not this tree.
+      if (!path.startsWith(prefix)) continue;
+      const rest = path.slice(prefix.length);
+      if (rest.endsWith('/')) dirs.push(`${pathKey(rest, project)}/`);
+      else files.add(pathKey(rest, project));
+    }
+    return { files, dirs };
+  } catch {
+    return null;
+  }
+}
+
 interface Accumulation {
-  pending: Set<string>;
+  /** Comparison key (`pathKey`) -> the path as the transcript first wrote it. */
+  pending: Map<string, string>;
   /** The default branch the pending writes landed on. */
   branch: string;
   firstWrite: string;
@@ -138,7 +209,7 @@ export async function checkDefaultBranchAccumulation(ctx: SessionContext): Promi
   const accOf = (ev: TranscriptEvent): Accumulation => {
     let a = acc.get(ev.sessionId);
     if (!a) {
-      a = { pending: new Set(), branch: '', firstWrite: '', sessionId: ev.sessionId };
+      a = { pending: new Map(), branch: '', firstWrite: '', sessionId: ev.sessionId };
       acc.set(ev.sessionId, a);
     }
     return a;
@@ -192,14 +263,37 @@ export async function checkDefaultBranchAccumulation(ctx: SessionContext): Promi
       a.firstWrite = ev.text;
       a.branch = branch;
     }
-    a.pending.add(ev.text);
+    const key = pathKey(ev.text);
+    if (!a.pending.has(key)) a.pending.set(key, ev.text);
+  }
+
+  // The transcript cannot see a commit made outside it (by hand, by another
+  // tool, by a session whose transcript was capped away). When the working
+  // tree can be asked, only files still dirty now count; when it cannot, the
+  // transcript's view stands. Every session is filtered BEFORE the largest is
+  // picked: one whose writes were committed by hand must not hide another that
+  // still qualifies.
+  const sessions = [...acc.values()];
+  if (!sessions.some((a) => a.pending.size >= THRESHOLD)) return [];
+  const dirty = await liveDirty(ctx.currentProject);
+  if (dirty) {
+    for (const a of sessions) {
+      for (const key of [...a.pending.keys()]) {
+        if (!dirty.files.has(key) && !dirty.dirs.some((d) => key.startsWith(d))) {
+          a.pending.delete(key);
+        }
+      }
+      if (a.pending.size > 0 && !a.pending.has(pathKey(a.firstWrite))) {
+        a.firstWrite = a.pending.values().next().value ?? a.firstWrite;
+      }
+    }
   }
 
   // One finding: the largest uncommitted accumulation any session ended with.
-  const worst = [...acc.values()].sort((x, y) => y.pending.size - x.pending.size)[0];
+  const worst = sessions.sort((x, y) => y.pending.size - x.pending.size)[0];
   if (!worst || worst.pending.size < THRESHOLD) return [];
 
-  const sample = [...worst.pending].slice(0, 5);
+  const sample = [...worst.pending.values()].slice(0, 5);
   const note = truncationNote(read);
   return [
     {

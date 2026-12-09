@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -382,6 +382,35 @@ describe('readProjectTranscript: caps keep the newest records', () => {
       ['main cmd', false],
       ['sub cmd', true],
     ]);
+  });
+});
+
+describe('readProjectTranscript: candidate dirs naming one directory', () => {
+  it('reads a dir once when its c-- and C-- spellings resolve to the same place', async () => {
+    // On a case-insensitive filesystem (Windows, macOS) both drive-letter
+    // spellings from projectDirCandidates "exist"; on a case-sensitive one only
+    // the lower-case dir does. Either way each transcript is read once.
+    const project = 'c:\\repo\\cased';
+    const home = withTranscript(project, [bash('echo once', 'k1')]);
+
+    const read = await readProjectTranscript(project, home);
+
+    expect(read.events.map((e) => e.text)).toEqual(['echo once']);
+    expect(read.filesRead).toBe(1);
+  });
+
+  it('reads a dir once when another encoding is a link to it', async () => {
+    const project = '/repo/a_b';
+    const home = withTranscript(project, [bash('echo linked', 'l1')]);
+    const projects = join(home, '.claude', 'projects');
+    // `-repo-a-b` (the folded encoding) is a junction/symlink to `-repo-a_b`.
+    symlinkSync(join(projects, '-repo-a_b'), join(projects, '-repo-a-b'), 'junction');
+
+    const read = await readProjectTranscript(project, home);
+
+    expect(read.events.map((e) => e.text)).toEqual(['echo linked']);
+    expect(read.filesRead).toBe(1);
+    expect(read.truncated).toBe(false);
   });
 });
 

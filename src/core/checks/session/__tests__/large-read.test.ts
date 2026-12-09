@@ -280,6 +280,9 @@ describe('session/large-read', () => {
     );
     expect(issues).toHaveLength(1);
     expect(issues[0].detail).toContain('capped');
+    // The shared truncation note, worded like every other transcript rule's.
+    expect(issues[0].detail).toContain('newest lines kept): older activity was not examined.');
+    expect(issues[0].detail).toContain('the real totals are higher');
   });
 
   it("does not charge a subagent's Read to the main session", async () => {

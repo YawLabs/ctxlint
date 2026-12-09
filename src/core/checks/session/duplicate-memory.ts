@@ -75,7 +75,11 @@ export async function checkDuplicateMemory(ctx: SessionContext): Promise<LintIss
   const seenPair = new Set<string>();
   for (const c of currentIdx) {
     for (let o = 0; o < memories.length; o++) {
+      // Same project: the same dir, or another candidate dir for the current
+      // project (`mcp_servers` beside `mcp-servers`, the encoding Claude Code
+      // switched to) -- one project's memories split across two encodings.
       if (o === c || memories[o].projectDir === memories[c].projectDir) continue;
+      if (isCurrent(memories[o].projectDir)) continue;
       const i = Math.min(c, o);
       const j = Math.max(c, o);
       const key = `${i}:${j}`;

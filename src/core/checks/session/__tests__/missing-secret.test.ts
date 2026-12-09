@@ -423,4 +423,48 @@ describe('checkMissingSecret', () => {
     );
     expect(await checkMissingSecret(ctx)).toHaveLength(0);
   });
+
+  it.runIf(process.platform !== 'win32')(
+    'keeps path case on a case-sensitive platform: /repos/Current is not /repos/current',
+    async () => {
+      const ctx = makeCtx(
+        [
+          makeEntry('gh secret set NPM_TOKEN', '/repos/a'),
+          makeEntry('gh secret set NPM_TOKEN', '/repos/b'),
+          makeEntry('gh secret set NPM_TOKEN', '/repos/Current'),
+        ],
+        [makeSibling('a'), makeSibling('b')],
+      );
+      const issues = await checkMissingSecret(ctx);
+      expect(issues).toHaveLength(1);
+    },
+  );
+
+  it.runIf(process.platform === 'win32')(
+    'folds path case on Windows: C:/Repos/Current is the current project',
+    async () => {
+      const ctx = makeCtx(
+        [
+          makeEntry('gh secret set NPM_TOKEN', 'C:/repos/a'),
+          makeEntry('gh secret set NPM_TOKEN', 'C:/repos/b'),
+          makeEntry('gh secret set NPM_TOKEN', 'C:/Repos/Current'),
+        ],
+        [makeSibling('a', 'C:/repos'), makeSibling('b', 'C:/repos')],
+        'c:/repos/current',
+      );
+      expect(await checkMissingSecret(ctx)).toHaveLength(0);
+    },
+  );
+
+  it('matches a --repo name to a sibling directory case-insensitively', async () => {
+    const ctx = makeCtx(
+      [
+        makeEntry('gh secret set NPM_TOKEN --repo org/MyLib', '/elsewhere'),
+        makeEntry('gh secret set NPM_TOKEN --repo org/other', '/elsewhere'),
+      ],
+      [makeSibling('mylib'), makeSibling('Other')],
+    );
+    const issues = await checkMissingSecret(ctx);
+    expect(issues).toHaveLength(1);
+  });
 });

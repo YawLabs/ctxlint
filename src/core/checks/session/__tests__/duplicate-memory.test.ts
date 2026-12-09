@@ -199,4 +199,23 @@ describe('checkDuplicateMemory -- project path containing an underscore', () => 
     expect(issues).toHaveLength(1);
     expect(issues[0].check).toBe('session-duplicate-memory');
   });
+
+  it('does not pair the two encodings of the current project as cross-project', async () => {
+    // `mcp_servers` (older exact encoding) and `mcp-servers` (folded) are both
+    // dirs of the SAME project; a memory copied across them is not a duplicate
+    // between projects.
+    const sharedContent = [
+      'This project uses TypeScript for everything',
+      'Always run pnpm test before committing',
+      'The main entry point is src/index.ts',
+    ].join('\n');
+    const ctx = makeCtx(
+      [
+        makeMemory(sharedContent, 'C--Users-x-yaw-mcp_servers-ctxlint', 'conventions'),
+        makeMemory(sharedContent, 'C--Users-x-yaw-mcp-servers-ctxlint', 'conventions'),
+      ],
+      'C:/Users/x/yaw/mcp_servers/ctxlint',
+    );
+    expect(await checkDuplicateMemory(ctx)).toHaveLength(0);
+  });
 });

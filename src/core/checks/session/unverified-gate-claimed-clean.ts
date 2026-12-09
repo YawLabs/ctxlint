@@ -1,6 +1,8 @@
 import { readProjectTranscript, truncationNote } from '../../transcript.js';
 import type { TranscriptEvent } from '../../transcript.js';
 import type { LintIssue, SessionContext } from '../../types.js';
+import { COMMAND_WRAPPERS } from '../shell-words.js';
+import { commandHead } from './shared/command-head.js';
 
 /**
  * Flag a session that asserts a quality gate PASSED while the gate's own
@@ -108,8 +110,21 @@ function scriptGate(name: string): Gate | null {
   return null;
 }
 
-/** Wrappers whose next word is the real program. */
-const WRAPPERS = new Set(['npx', 'bunx', 'time', 'sudo', 'env', 'exec', 'command']);
+/**
+ * Wrappers whose next non-flag word is the real program, each with the flags
+ * of its own that take a value (`npx -p typescript tsc`, `sudo -u ci make`).
+ * Every other `-flag` after a wrapper is skipped alone (`npx --yes biome`).
+ */
+const WRAPPERS = new Map<string, Set<string>>([
+  // The shared shell-wrapper table (sudo, env, nohup, exec, time, nice,
+  // command), plus the package runners that only this rule unwraps.
+  ...Object.entries(COMMAND_WRAPPERS).map(([name, flags]): [string, Set<string>] => [
+    name,
+    new Set(flags),
+  ]),
+  ['npx', new Set(['-p', '--package', '-c', '--call'])],
+  ['bunx', new Set(['-p', '--package'])],
+]);
 const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 /** Package-manager flags that take a value (`pnpm -C dir test`). */
 const PM_VALUE_FLAGS = new Set(['-C', '--dir', '--prefix', '--filter', '-F', '-w', '--workspace']);
@@ -128,11 +143,22 @@ interface Invocation {
  */
 function gatesOf(cmd: string): Invocation[] {
   const found: Invocation[] = [];
-  for (const segment of cmd.split(/&&|\|\||[;|\n]/)) {
+  segments: for (const segment of cmd.split(/&&|\|\||[;|\n]/)) {
     const words = segment.trim().split(/\s+/).filter(Boolean);
     let i = 0;
-    while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i++;
-    while (i < words.length && WRAPPERS.has(words[i])) i++;
+    for (;;) {
+      while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i++;
+      const wrapper = words[i] ?? '';
+      const valueFlags = WRAPPERS.get(wrapper);
+      if (!valueFlags) break;
+      i++;
+      while (i < words.length && words[i].startsWith('-')) {
+        // `command -v eslint` / `command -V tsc` LOOK the program up; nothing
+        // runs, so the segment invokes no gate.
+        if (wrapper === 'command' && /^-[A-Za-z]*[vV]/.test(words[i])) continue segments;
+        i += valueFlags.has(words[i]) ? 2 : 1;
+      }
+    }
     if (i >= words.length) continue;
     // `./node_modules/.bin/eslint`, `C:\...\tsc.cmd` -> the bare program name.
     const program = (words[i].split(/[\\/]/).pop() ?? '')
@@ -387,7 +413,9 @@ export async function checkUnverifiedGateClaimedClean(ctx: SessionContext): Prom
             line: 0,
             message: `'${inv.gate}' asserted as passing, but ${why}`,
             detail:
-              `Gate command: ${ev.text.trim().slice(0, 120)}\n` +
+              // The command's head only, masked: its arguments and leading
+              // assignments (`NPM_TOKEN=... npm test`) can carry secrets.
+              `Gate command: ${commandHead(ev.text)}\n` +
               `Claim:        ${next.text.trim().slice(0, 120)}` +
               (note ? `\n${note}` : ''),
             suggestion:

@@ -2,9 +2,21 @@ import { resolve, basename } from 'node:path';
 import { readProjectTranscript, truncationNote } from '../../transcript.js';
 import type { LintIssue, SessionContext, SiblingRepo } from '../../types.js';
 
-/** Normalize a path for equality comparison across Windows/POSIX. */
+/**
+ * Normalize a path for equality comparison across Windows/POSIX. Case-folded
+ * on win32 only, like the sibling session checks: on a case-sensitive
+ * filesystem `/repos/App` and `/repos/app` are different projects. Repo NAMES
+ * are compared case-insensitively on every platform (GitHub's are), via
+ * `repoBasename` / `pathBasename`.
+ */
 function normalizePath(p: string): string {
-  return resolve(p).replace(/\\/g, '/').toLowerCase();
+  const slashed = resolve(p).replace(/\\/g, '/');
+  return process.platform === 'win32' ? slashed.toLowerCase() : slashed;
+}
+
+/** A directory's last segment, lower-cased to compare with a repo name. */
+function pathBasename(p: string): string {
+  return basename(normalizePath(p)).toLowerCase();
 }
 
 /** Locates each `gh secret set` invocation on a line. */
@@ -149,7 +161,7 @@ function repoBasename(repoSpec: string): string {
  */
 function repoMatchesSibling(repoSpec: string, sib: SiblingRepo): boolean {
   const slash = repoSpec.indexOf('/');
-  const sibBase = basename(normalizePath(sib.path));
+  const sibBase = pathBasename(sib.path);
   if (slash === -1) {
     // No owner segment — basename match is all we have.
     return repoBasename(repoSpec) === sibBase;
@@ -238,7 +250,7 @@ export async function checkMissingSecret(ctx: SessionContext): Promise<LintIssue
   // when a sibling directory name contained the current project's basename
   // (e.g. `ctxlint-fork` matching a `ctxlint` current via basename contains).
   const currentNorm = normalizePath(ctx.currentProject);
-  const currentBase = basename(currentNorm);
+  const currentBase = pathBasename(ctx.currentProject);
   // A capped transcript read may have missed the agent setting it here.
   const note = truncationNote(transcript);
 

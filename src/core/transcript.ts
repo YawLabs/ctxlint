@@ -1,4 +1,4 @@
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, realpathSync, statSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -268,12 +268,47 @@ export function clearTranscriptCache(): void {
  * Transcript directories that exist for this project. Claude Code has used more
  * than one project-dir encoding (see `projectDirCandidates`), and a session's
  * transcripts can be split across both, so read every form that is present.
+ *
+ * Deduplicated by identity, not by name: the candidates include `c--...` and
+ * `C--...`, and on a case-insensitive filesystem (Windows, macOS) both "exist"
+ * as the SAME directory -- listing each would read every transcript twice,
+ * duplicate every event, and spend the file cap on copies. A junction or
+ * symlink between two encodings is the same directory too.
  */
 function candidateDirs(project: string, configDir: string): string[] {
   const root = join(configDir, 'projects');
-  return projectDirCandidates(project)
-    .map((n) => join(root, n))
-    .filter((d) => existsSync(d));
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const d of projectDirCandidates(project).map((n) => join(root, n))) {
+    if (!existsSync(d)) continue;
+    const id = dirIdentity(d);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(d);
+  }
+  return out;
+}
+
+/**
+ * A key that is equal for two paths naming the same directory. Device + inode
+ * when the platform reports one; else the resolved real path, case-folded where
+ * the filesystem usually is case-insensitive.
+ */
+function dirIdentity(d: string): string {
+  try {
+    const st = statSync(d, { bigint: true });
+    if (st.ino !== 0n) return `ino:${st.dev}:${st.ino}`;
+  } catch {
+    // Fall through to the path form.
+  }
+  let real = d;
+  try {
+    real = realpathSync.native(d);
+  } catch {
+    // Keep the path as given.
+  }
+  const folded = process.platform === 'win32' || process.platform === 'darwin';
+  return `path:${folded ? real.toLowerCase() : real}`;
 }
 
 /** Turn bookkeeping for one session. */
