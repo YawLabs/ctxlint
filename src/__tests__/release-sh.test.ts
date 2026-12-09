@@ -49,6 +49,44 @@ describe('release.sh MCP Registry calls', () => {
     );
   });
 
+  // Since 2026-12-06 the registry refuses gh's gho_ OAuth token with a 401
+  // ("This type of token is not accepted") -- aws-mcp v2.7.6 met it after npm
+  // and the GitHub release had shipped. The interactive device-flow login
+  // cannot publish an org namespace (403), so a classic PAT in
+  // MCP_REGISTRY_TOKEN is the one supported route.
+  it('the MCP Registry token must be a classic PAT, checked in pre-flight and again at step 8', () => {
+    const preflightCall = releaseSh.indexOf(
+      'if [ -f server.json ]; then\n  resolve_registry_auth\n',
+    );
+    expect(
+      preflightCall,
+      'pre-flight no longer resolves the registry credential',
+    ).toBeGreaterThanOrEqual(0);
+    expect(releaseSh.indexOf('resolve_registry_auth() {')).toBeLessThan(preflightCall);
+    expect(releaseSh.indexOf('registry_token_accepted() {')).toBeLessThan(preflightCall);
+    expect(preflightCall, 'resolved after step 1').toBeLessThan(releaseSh.indexOf('step 1 "Lint'));
+    expect(releaseSh).toMatch(/if ! registry_token_accepted "\$MCP_REGISTRY_LOGIN_TOKEN"; then/);
+    expect(releaseSh).toMatch(/^ {4}ghp_\*\) return 0 ;;$/m);
+    // Re-resolved at step 8, before its first login (re-read at each step boundary).
+    const step8 = releaseSh.indexOf('step 8 "Publish to MCP Registry"');
+    const recheck = releaseSh.indexOf('\n  resolve_registry_auth\n', step8);
+    expect(recheck, 'step 8 does not re-resolve').toBeGreaterThan(step8);
+    expect(recheck).toBeLessThan(releaseSh.indexOf('"$MP" login github', step8));
+    // No gh-token fallback: it yields a refused credential.
+    expect(releaseSh).not.toMatch(/=\$\(gh auth token/);
+    expect(releaseSh).not.toMatch(/MCP_REGISTRY_TOKEN:=/);
+    expect(releaseSh).not.toMatch(/^\s*MCP_REGISTRY_TOKEN=/m);
+    expect(releaseSh).not.toMatch(/\$\(gh auth token\)/);
+    // Every login -- the first, the refresh before attempt 1 and the retry
+    // refresh -- uses the checked token.
+    const logins = code(releaseSh)
+      .split('\n')
+      .filter((line) => /"\$MP" login github/.test(line) && !line.includes("'$MP'"));
+    expect(logins.length).toBe(3);
+    for (const login of logins)
+      expect(login).toMatch(/login github -token "\$MCP_REGISTRY_LOGIN_TOKEN"/);
+  });
+
   // The first mcp_bounded call sets the limit up; a flag inherited from the
   // environment must not stand in for that.
   it('sets the time limit up itself, whatever the environment carries', () => {
