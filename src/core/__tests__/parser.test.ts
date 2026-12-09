@@ -70,6 +70,25 @@ describe('parser BOM handling', () => {
     const paths = result.references.paths.map((r) => r.value);
     expect(paths).toContain('src/main.ts');
   });
+
+  it('points an inline command column past whitespace inside the backticks', () => {
+    const p = path.join(tmpDir, 'CLAUDE.md');
+    const line = 'Run `  npm test` and `npm run lint`.';
+    fs.writeFileSync(p, `# Project\n\n${line}\n`);
+    const result = parseContextFile({
+      absolutePath: p,
+      relativePath: 'CLAUDE.md',
+      isSymlink: false,
+      type: 'context',
+    });
+    const byValue = new Map(result.references.commands.map((c) => [c.value, c]));
+    const padded = byValue.get('npm test')!;
+    expect(line.slice(padded.column - 1, padded.column - 1 + 'npm test'.length)).toBe('npm test');
+    const plain = byValue.get('npm run lint')!;
+    expect(line.slice(plain.column - 1, plain.column - 1 + 'npm run lint'.length)).toBe(
+      'npm run lint',
+    );
+  });
 });
 
 describe('parser non-source path exclusions', () => {

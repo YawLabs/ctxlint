@@ -204,6 +204,30 @@ describe('formatTokenReport', () => {
     expect(output).toContain('500');
   });
 
+  it('leaves a clean Cline MCP config out of the context rows and count', () => {
+    const clean = (p: string, kind?: 'mcp') => ({
+      path: p,
+      ...(kind ? { kind } : {}),
+      isSymlink: false,
+      tokens: 77,
+      lines: 4,
+      issues: [],
+    });
+    for (const file of [
+      // The default name, recognized by path alone (no kind).
+      clean('~/.cline/data/settings/cline_mcp_settings.json'),
+      // A custom CLINE_MCP_SETTINGS_PATH name: only `kind` says what it is.
+      clean('/opt/cline/servers.json', 'mcp'),
+    ]) {
+      const result = makeResult();
+      result.files.push(file);
+      expect(formatTokenReport(result)).not.toContain(file.path);
+      const text = formatText(result, true);
+      expect(text).toContain('Found 1 context file ');
+      expect(text).toContain('Found 1 MCP config');
+    }
+  });
+
   it('includes waste estimate', () => {
     const output = formatTokenReport(makeResult());
     expect(output).toContain('10 tokens');
@@ -539,6 +563,46 @@ describe('formatSarif', () => {
     const [project, mcp] = JSON.parse(formatSarif(result)).runs[0].results;
     expect(project.locations[0].physicalLocation.artifactLocation.uri).toBe('AGENTS.md');
     expect(mcp.locations[0].physicalLocation.artifactLocation.uri).toBe('.cursor/mcp.json');
+  });
+
+  it('points global MCP config findings at the real file, not a project anchor', () => {
+    const issue = { severity: 'warning' as const, check: 'mcp-security' as const, message: 'x' };
+    const result = makeResult({
+      files: [
+        { path: '.mcp.json', kind: 'mcp', isSymlink: false, tokens: 1, lines: 9, issues: [] },
+        {
+          path: '~/.cursor/mcp.json',
+          kind: 'mcp',
+          isSymlink: false,
+          tokens: 1,
+          lines: 9,
+          issues: [{ ...issue, line: 7 }],
+        },
+        {
+          path: 'C:/cline config/servers.json',
+          kind: 'mcp',
+          isSymlink: false,
+          tokens: 1,
+          lines: 9,
+          issues: [{ ...issue, line: 3 }],
+        },
+      ],
+    });
+    const run = JSON.parse(formatSarif(result)).runs[0];
+    const [home, abs] = run.results;
+    expect(home.locations[0].physicalLocation).toEqual({
+      artifactLocation: { uri: '.cursor/mcp.json', uriBaseId: 'HOME' },
+      region: { startLine: 7 },
+    });
+    expect(abs.locations[0].physicalLocation).toEqual({
+      artifactLocation: { uri: 'file:///C:/cline%20config/servers.json' },
+      region: { startLine: 3 },
+    });
+    expect(Object.keys(run.originalUriBaseIds)).toEqual(['HOME']);
+  });
+
+  it('declares no originalUriBaseIds when no result is under home', () => {
+    expect(JSON.parse(formatSarif(makeResult())).runs[0].originalUriBaseIds).toBeUndefined();
   });
 
   it('keeps logicalLocations only when the run has no real file to anchor on', () => {

@@ -11,7 +11,7 @@ import { parseContextFile } from './parser.js';
 import { parseMcpConfig } from './mcp-parser.js';
 import { countTokens } from '../utils/tokens.js';
 import { isSymlink, readSymlinkTarget } from '../utils/fs.js';
-import { checkPaths } from './checks/paths.js';
+import { checkPaths, resetPathsCache } from './checks/paths.js';
 import { checkCommands } from './checks/commands.js';
 import { checkStaleness } from './checks/staleness.js';
 import { collectSuppressions, isSuppressed } from './suppressions.js';
@@ -35,6 +35,7 @@ import { checkMcpUrls } from './checks/mcp/urls.js';
 import { checkMcpConsistency } from './checks/mcp/consistency.js';
 import { checkMcpRedundancy } from './checks/mcp/redundancy.js';
 import { scanSessionData } from './session-scanner.js';
+import { resetGitOrgCache } from './sibling-org.js';
 import { checkMissingSecret } from './checks/session/missing-secret.js';
 import { checkDivergedFile } from './checks/session/diverged-file.js';
 import { checkMissingWorkflow } from './checks/session/missing-workflow.js';
@@ -343,9 +344,22 @@ export function detectVersionSkew(
   }
 }
 
+/**
+ * True when a parse failed because the file is gone: readFileContent rethrows
+ * ENOENT as "File not found" with the fs error as its `cause`, and passes
+ * ENOTDIR (a parent directory replaced by a file in the same window) through
+ * unwrapped.
+ */
+function isMissingFileError(err: unknown): boolean {
+  const e = err as (NodeJS.ErrnoException & { cause?: NodeJS.ErrnoException }) | undefined;
+  const code = e?.cause?.code ?? e?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
 function toFileResult(file: ParsedContextFile, issues: LintIssue[]): FileResult {
   return {
     path: file.relativePath,
+    kind: 'context',
     isSymlink: file.isSymlink,
     symlinkTarget: file.symlinkTarget,
     tokens: file.totalTokens,
@@ -359,6 +373,14 @@ export async function runAudit(
   activeChecks: CheckName[],
   options: AuditOptions = {},
 ): Promise<LintResult> {
+  // Per-process caches keyed by root (the project file list behind the paths
+  // check, the origin owner the session checks compare siblings by) would
+  // otherwise hand a second audit in the same process the first one's view
+  // of the tree. The CLI, MCP server and LSP also reset the paths cache
+  // themselves; this covers library callers.
+  resetPathsCache();
+  resetGitOrgCache();
+
   const fileResults: FileResult[] = [];
   // Context files only (not MCP configs, not buckets): summary.totalTokens.
   const contextResults: FileResult[] = [];
@@ -404,7 +426,17 @@ export async function runAudit(
     );
     const parsed: ParsedContextFile[] = [];
     for (const discoveredFile of discovered) {
-      const parseResult = parseContextFile(discoveredFile);
+      let parseResult: ParsedContextFile;
+      try {
+        parseResult = parseContextFile(discoveredFile);
+      } catch (err) {
+        // Deleted or renamed between discovery and parse (an editor's
+        // save-by-rename, a branch switch under watch mode / the LSP / the
+        // MCP server). Skip it, as the fixer does, rather than aborting the
+        // whole audit; any other read failure still surfaces.
+        if (isMissingFileError(err)) continue;
+        throw err;
+      }
       parsed.push(parseResult);
       const fileChecks = nonAliases.has(discoveredFile.relativePath)
         ? activeChecks
@@ -467,12 +499,20 @@ export async function runAudit(
           // Read moments ago by the check; a vanished file just reports 0 lines.
         }
         // tokens: 0 -- a settings file is not context loaded into the prompt.
-        fileResults.push({ path: file, isSymlink: false, tokens: 0, lines, issues });
+        fileResults.push({
+          path: file,
+          kind: 'settings',
+          isSymlink: false,
+          tokens: 0,
+          lines,
+          issues,
+        });
       }
     }
     if (crossFileIssues.length > 0) {
       fileResults.push({
         path: '(project)',
+        kind: 'context',
         isSymlink: false,
         tokens: 0,
         lines: 0,
@@ -487,6 +527,8 @@ export async function runAudit(
     const mcpConfigs: ParsedMcpConfig[] = await Promise.all(
       mcpFiles.map((f) => parseMcpConfig(f, projectRoot, 'project')),
     );
+    // Discovery's symlink facts, by the path each parsed config carries.
+    const mcpDiscovered = new Map<string, DiscoveredFile>(mcpFiles.map((f) => [f.relativePath, f]));
 
     if (options.mcpGlobal) {
       const globalFiles = await scanGlobalMcpConfigs();
@@ -494,6 +536,7 @@ export async function runAudit(
         globalFiles.map((f) => parseMcpConfig(f, projectRoot, 'user')),
       );
       mcpConfigs.push(...globalConfigs);
+      for (const f of globalFiles) mcpDiscovered.set(f.relativePath, f);
     }
 
     // Determine active MCP checks
@@ -523,9 +566,12 @@ export async function runAudit(
       const issues = results.flat();
 
       const lines = config.content.split('\n').length;
+      const discoveredConfig = mcpDiscovered.get(config.relativePath);
       fileResults.push({
         path: config.relativePath,
-        isSymlink: false,
+        kind: 'mcp',
+        isSymlink: discoveredConfig?.isSymlink ?? false,
+        symlinkTarget: discoveredConfig?.symlinkTarget,
         tokens: countTokens(config.content),
         lines,
         issues,
@@ -544,6 +590,7 @@ export async function runAudit(
     if (crossMcpIssues.length > 0) {
       fileResults.push({
         path: '(mcp)',
+        kind: 'mcp',
         isSymlink: false,
         tokens: 0,
         lines: 0,
@@ -566,7 +613,13 @@ export async function runAudit(
         SESSION_NEEDS[part].some((c) => sessionChecksToRun.includes(c));
       const sessionCtx = await scanSessionData(projectRoot, {
         history: needs('history'),
-        memories: needs('memories'),
+        // Only duplicate-memory compares across projects; every other
+        // memory check reads the current project's memory dirs alone.
+        memories: !needs('memories')
+          ? false
+          : sessionChecksToRun.includes('session-duplicate-memory')
+            ? true
+            : 'current',
         siblings: needs('siblings'),
       });
 
@@ -604,6 +657,7 @@ export async function runAudit(
       // 0 files" and the user can't tell whether the scan actually executed.
       fileResults.push({
         path: SESSION_AUDIT_LABEL,
+        kind: 'session',
         isSymlink: false,
         tokens: 0,
         lines: 0,
@@ -636,6 +690,7 @@ export async function runAudit(
       // run shows the scan executed rather than "0 files found".
       fileResults.push({
         path: SKILL_AUDIT_LABEL,
+        kind: 'skill',
         isSymlink: false,
         tokens: 0,
         lines: 0,
@@ -750,21 +805,33 @@ function finalizeResult(
   let globDropped = 0;
   let globUnusedRules: IgnoreRule[] = [];
   let globRulesMissingReason: IgnoreRule[] = [];
+  // Findings a glob-scoped rule dropped: the flat pass below never sees them,
+  // but a flat rule matching one still counts as fired.
+  const globDroppedIssues: LintIssue[] = [];
   if (globScopedRules.length > 0) {
     const firedGlobRules = new Set<IgnoreFileRule>();
     for (const fr of fileResults) {
-      // Apply the glob rules matching this file one at a time, in file order.
-      // Each rule sees only what earlier rules kept, which is the same
-      // first-matching-rule-wins outcome as one combined pass -- and it tells
-      // us which rule dropped what.
+      // Test every glob rule matching this file against the file's FULL
+      // finding list, so a rule whose findings an earlier rule already
+      // dropped is still credited as fired (same as the flat pass, see
+      // applyIgnoreRules). A finding is dropped when any rule matches it.
+      const keep = fr.issues.map(() => true);
       for (const rule of globScopedRules) {
         if (!matchesGlob(fr.path, rule._fileGlob!)) continue;
         const { _fileGlob: _, ...plainRule } = rule;
         const applied = applyRules(fr.issues, [plainRule]);
-        fr.issues = applied.kept;
-        globDropped += applied.dropped;
         if (applied.dropped > 0) firedGlobRules.add(rule);
+        applied.keepMask.forEach((k, i) => {
+          if (!k) keep[i] = false;
+        });
       }
+      const kept: LintIssue[] = [];
+      fr.issues.forEach((issue, i) => {
+        if (keep[i]) kept.push(issue);
+        else globDroppedIssues.push(issue);
+      });
+      globDropped += fr.issues.length - kept.length;
+      fr.issues = kept;
     }
     // Unused glob rules: those that dropped no finding in any file -- whether
     // their glob matched nothing or matched files with nothing to drop. Same
@@ -817,6 +884,24 @@ function finalizeResult(
       });
       flatDropped = applied.dropped;
       flatUnusedRules = applied.unusedRules;
+      if (globDroppedIssues.length > 0 && flatUnusedRules.length > 0) {
+        // A flat rule that only matched findings a glob rule had already
+        // dropped is shadowed, not drift: keep it unused only if it matches
+        // none of those either. Unused lists are fresh objects in rule
+        // order, so intersect by content (as applyRules does).
+        const stillUnused = new Map<string, number>();
+        for (const r of applyRules(globDroppedIssues, allIgnoreRules).unusedRules) {
+          const k = JSON.stringify(r);
+          stillUnused.set(k, (stillUnused.get(k) ?? 0) + 1);
+        }
+        flatUnusedRules = flatUnusedRules.filter((r) => {
+          const k = JSON.stringify(r);
+          const n = stillUnused.get(k) ?? 0;
+          if (n === 0) return false;
+          stillUnused.set(k, n - 1);
+          return true;
+        });
+      }
       flatRulesMissingReason = applied.rulesMissingReason;
     }
     ignoreReport = {
@@ -923,7 +1008,12 @@ export async function runAuditOnContent(
   const thresholds = resolveTokenThresholds(options.tokenThresholds);
   const issues = await runSingleFileChecks(parsed, root, activeChecks, thresholds, options);
   const fr = toFileResult(parsed, issues);
-  return finalizeResult(root, [fr], contextTokenTotal([fr], root), options);
+  const result = finalizeResult(root, [fr], contextTokenTotal([fr], root), options);
+  // Same self-scan stamp runAudit sets: one small package.json read, so a
+  // buffer lint of a ctxlint checkout by an older binary carries it too.
+  const skew = detectVersionSkew(root);
+  if (skew) result.versionSkew = skew;
+  return result;
 }
 
 /**

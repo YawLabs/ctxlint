@@ -55,8 +55,23 @@ describe('loadConfig', () => {
   it('prefers .ctxlintrc over .ctxlintrc.json', () => {
     fs.writeFileSync(path.join(tmpDir, '.ctxlintrc'), JSON.stringify({ strict: true }));
     fs.writeFileSync(path.join(tmpDir, '.ctxlintrc.json'), JSON.stringify({ strict: false }));
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
     const config = loadConfig(tmpDir);
     expect(config!.strict).toBe(true);
+    // The shadowed .ctxlintrc.json is named on stderr, once per root.
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain('.ctxlintrc.json ignored');
+    loadConfig(tmpDir);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it('does not warn about shadowing when only one config exists', () => {
+    fs.writeFileSync(path.join(tmpDir, '.ctxlintrc.json'), JSON.stringify({ strict: true }));
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
+    loadConfig(tmpDir);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it('loads token thresholds', () => {

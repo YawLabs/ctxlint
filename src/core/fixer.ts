@@ -145,7 +145,10 @@ export function applyFixes(result: LintResult, options: FixOptions = {}): FixSum
   }
 
   for (const p of skippedSymlinks) {
-    log(chalk.yellow('  Skipped') + ` ${p}: symlink (use --follow-symlinks to override)`);
+    log(
+      chalk.yellow('  Skipped') +
+        ` ${displayPath(p, result.projectRoot)}: symlink (use --follow-symlinks to override)`,
+    );
   }
 
   let totalFixes = 0;
@@ -170,10 +173,15 @@ export function applyFixes(result: LintResult, options: FixOptions = {}): FixSum
     try {
       content = fs.readFileSync(filePath, 'utf-8');
     } catch (err) {
-      emit([chalk.yellow('  Skipped') + ` ${filePath}: ${(err as Error).message}`]);
+      emit([chalk.yellow('  Skipped') + `: ${errorReason(err, filePath)}`]);
       continue;
     }
-    const lines = content.split('\n');
+    // The parser strips a leading BOM (readFileContent), so every fix column
+    // and every line-1 oldText is relative to the BOM-less text. Match against
+    // the same text here and put the BOM back on write, or a column-anchored
+    // fix on line 1 is off by one and skipped as "text not found".
+    const bom = content.startsWith('\uFEFF') ? '\uFEFF' : '';
+    const lines = content.slice(bom.length).split('\n');
     let modified = false;
 
     // Group fixes by line so we can apply multiple fixes to the same line
@@ -307,7 +315,7 @@ export function applyFixes(result: LintResult, options: FixOptions = {}): FixSum
       continue;
     }
 
-    const newContent = lines.join('\n');
+    const newContent = bom + lines.join('\n');
 
     // For JSON files, refuse a fix that makes the file parse WORSE than it
     // did. The original's own state is the baseline: a BOM-prefixed file or
@@ -317,10 +325,7 @@ export function applyFixes(result: LintResult, options: FixOptions = {}): FixSum
       const before = jsonValidity(content);
       const after = jsonValidity(newContent);
       if (VALIDITY_RANK[after] < VALIDITY_RANK[before]) {
-        emit([
-          ...perFileSkips,
-          chalk.yellow('  Skipped') + ` ${filePath}: fix would produce invalid JSON`,
-        ]);
+        emit([...perFileSkips, chalk.yellow('  Skipped') + ': fix would produce invalid JSON']);
         continue;
       }
     }
@@ -337,10 +342,7 @@ export function applyFixes(result: LintResult, options: FixOptions = {}): FixSum
         // Same partial-application hazard as the read above (e.g. the file
         // turned read-only between scan and apply). Skip before the staged
         // count/logs commit so the FixSummary reflects only what landed.
-        emit([
-          ...perFileSkips,
-          chalk.yellow('  Skipped') + ` ${filePath}: ${(err as Error).message}`,
-        ]);
+        emit([...perFileSkips, chalk.yellow('  Skipped') + `: ${errorReason(err, filePath)}`]);
         continue;
       }
     }
@@ -350,6 +352,16 @@ export function applyFixes(result: LintResult, options: FixOptions = {}): FixSum
   }
 
   return { totalFixes, filesModified };
+}
+
+/**
+ * An fs error's message without the absolute path Node embeds in it
+ * (`ENOENT: no such file or directory, open '/abs/CLAUDE.md'`): the line is
+ * printed under a header that already names the file.
+ */
+function errorReason(err: unknown, filePath: string): string {
+  const message = err instanceof Error ? err.message : String(err);
+  return message.replace(`, open '${filePath}'`, '').replace(` '${filePath}'`, '');
 }
 
 /** The fix target relative to the project root when inside it, else absolute. */

@@ -331,9 +331,32 @@ export function loadConfig(projectRoot: string): CtxlintConfig | null {
       const detail = err instanceof Error ? err.message : String(err);
       throw new Error(`could not read config ${filePath}: ${detail}`, { cause: err });
     }
+    warnShadowedConfigs(projectRoot, filename);
     return parseConfigContent(content, filePath);
   }
   return null;
+}
+
+// Roots already warned about a shadowed config. loadConfig re-runs on every
+// watch-mode / MCP / LSP pass, and one warning per process is enough.
+const warnedShadowedRoots = new Set<string>();
+
+/**
+ * Warn (once per root) when a lower-priority config name sits next to the one
+ * loadConfig used: with both `.ctxlintrc` and `.ctxlintrc.json` present, the
+ * second is never read, and edits to it silently do nothing.
+ */
+function warnShadowedConfigs(projectRoot: string, used: string): void {
+  const key = path.resolve(projectRoot);
+  if (warnedShadowedRoots.has(key)) return;
+  const shadowed = CONFIG_FILENAMES.slice(CONFIG_FILENAMES.indexOf(used) + 1).filter((name) =>
+    fs.existsSync(path.join(projectRoot, name)),
+  );
+  if (shadowed.length === 0) return;
+  warnedShadowedRoots.add(key);
+  console.error(
+    `Warning: ${shadowed.join(', ')} ignored in ${projectRoot} -- ${used} takes precedence. Merge them into one file.`,
+  );
 }
 
 /**

@@ -541,7 +541,7 @@ export class RootKeyScanner {
         }
         continue;
       }
-      if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '﻿') continue;
+      if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\uFEFF') continue;
 
       if (this.projectServersState === 2) {
         // The first member of a projects.*.mcpServers object: non-empty.

@@ -7,16 +7,20 @@ import {
   type LintIssue,
 } from './types.js';
 import { redactSecrets, redactSecretValue } from './checks/content-secrets.js';
+import { tokenizerName } from '../utils/tokens.js';
 
 type FileGroup = 'context' | 'mcp' | 'session' | 'skill';
 
 /**
- * Classify a result row into one of the four output families. Issue-prefix is
- * the strongest signal because audit.ts dispatches checks per-domain (one
- * file's issues are always from a single family). Path is a fallback for
- * empty-issue rows surfaced in --verbose mode.
+ * Classify a result row into one of the four output families. The `kind`
+ * runAudit stamps on every row is authoritative. For rows built without one,
+ * issue-prefix is the strongest signal because audit.ts dispatches checks
+ * per-domain (one file's issues are always from a single family), and path
+ * is a fallback for empty-issue rows surfaced in --verbose mode.
  */
 function classifyFile(f: FileResult): FileGroup {
+  if (f.kind) return f.kind === 'settings' ? 'context' : f.kind;
+
   // Synthetic cross-file buckets (audit.ts emits these with these exact paths).
   // Match explicitly so a future synthetic bucket can't silently fall through
   // to the context group.
@@ -57,7 +61,10 @@ function classifyFile(f: FileResult): FileGroup {
     norm.includes('/mcpServers/') ||
     norm.endsWith('/.claude.json') ||
     norm.endsWith('.claude/settings.json') ||
-    norm.endsWith('claude_desktop_config.json')
+    norm.endsWith('claude_desktop_config.json') ||
+    // Cline's global server list (scanGlobalMcpConfigs). A custom
+    // CLINE_MCP_SETTINGS_PATH name is only recognizable by `kind`.
+    norm.endsWith('cline_mcp_settings.json')
   ) {
     return 'mcp';
   }
@@ -103,8 +110,10 @@ function isSettingsFile(p: string): boolean {
 
 /** Real context files: the context group minus synthetic buckets and settings files. */
 function contextFiles(files: FileResult[]): FileResult[] {
-  return files.filter(
-    (f) => classifyFile(f) === 'context' && !isSyntheticBucket(f.path) && !isSettingsFile(f.path),
+  return files.filter((f) =>
+    f.kind
+      ? f.kind === 'context' && !isSyntheticBucket(f.path)
+      : classifyFile(f) === 'context' && !isSyntheticBucket(f.path) && !isSettingsFile(f.path),
   );
 }
 
@@ -423,7 +432,11 @@ export function formatTokenReport(result: LintResult): string {
   lines.push('');
   lines.push(chalk.bold('Token Usage Report'));
   lines.push(
-    chalk.dim('  (counts use GPT-4 cl100k_base tokenizer — Claude counts may vary slightly)'),
+    chalk.dim(
+      tokenizerName() === 'cl100k_base'
+        ? '  (counts use GPT-4 cl100k_base tokenizer — Claude counts may vary slightly)'
+        : '  (counts are estimates: ~4 chars per token, dense scripts per codepoint — real tokenizer counts may vary)',
+    ),
   );
   lines.push('');
 
@@ -538,6 +551,29 @@ function anchorFor(bucket: FileResult, files: FileResult[]): string | null {
   return pick ?? shallowest(real);
 }
 
+/** uriBaseId for a file under the user's home directory (a `~/...` display path). */
+const HOME_URI_BASE = 'HOME';
+
+/**
+ * The artifactLocation of a real file outside the project -- a user-global
+ * MCP config the scanner displays as `~/.cursor/mcp.json`, or by absolute
+ * path when it lives outside home (a custom CLINE_MCP_SETTINGS_PATH). Its
+ * findings are about that file, at its own lines, so they point there
+ * instead of at line 1 of an unrelated project file. Null for synthetic
+ * buckets and anything else that is not such a path.
+ */
+function externalArtifact(p: string): { uri: string; uriBaseId?: string } | null {
+  if (isSyntheticBucket(p)) return null;
+  const norm = p.replace(/\\/g, '/');
+  if (norm.startsWith('~/')) return { uri: toSarifUri(norm.slice(2)), uriBaseId: HOME_URI_BASE };
+  const drive = /^[A-Za-z]:\//.test(norm);
+  if (!drive && !norm.startsWith('/')) return null;
+  const segments = norm
+    .split('/')
+    .map((seg, i) => (drive && i === 0 ? seg : encodeURIComponent(seg)));
+  return { uri: `file://${drive ? '/' : ''}${segments.join('/')}` };
+}
+
 /** The SARIF ruleId of an issue: the specific rule when it has one, else its check family. */
 function sarifRuleId(issue: LintIssue): string {
   return `ctxlint/${issue.ruleId ?? issue.check}`;
@@ -557,13 +593,23 @@ export function formatSarif(raw: LintResult): string {
 
   const results: SarifResult[] = [];
   const usedRuleIds = new Map<string, LintIssue>();
+  let usesHomeBase = false;
 
   for (const file of result.files) {
     const synthetic = !isPhysicalPath(file.path);
-    const anchor = synthetic ? anchorFor(file, result.files) : null;
+    const external = synthetic ? externalArtifact(file.path) : null;
+    const anchor = synthetic && !external ? anchorFor(file, result.files) : null;
+    if (external?.uriBaseId === HOME_URI_BASE && file.issues.length > 0) usesHomeBase = true;
     for (const issue of file.issues) {
       let location: SarifLocation;
-      if (!synthetic) {
+      if (external) {
+        location = {
+          physicalLocation: {
+            artifactLocation: external,
+            region: { startLine: Math.max(issue.line, 1) },
+          },
+        };
+      } else if (!synthetic) {
         location = {
           physicalLocation: {
             artifactLocation: { uri: toSarifUri(file.path), uriBaseId: '%SRCROOT%' },
@@ -635,6 +681,15 @@ export function formatSarif(raw: LintResult): string {
           },
         },
         results,
+        // Declared only when a result uses it; a consumer resolves it to the
+        // user's home directory (SARIF 3.14.14).
+        ...(usesHomeBase
+          ? {
+              originalUriBaseIds: {
+                [HOME_URI_BASE]: { description: { text: "The user's home directory (~)." } },
+              },
+            }
+          : {}),
       },
     ],
   };
@@ -856,6 +911,7 @@ interface SarifLog {
 interface SarifRun {
   tool: { driver: SarifDriver };
   results: SarifResult[];
+  originalUriBaseIds?: Record<string, { description: { text: string } }>;
 }
 
 interface SarifDriver {
@@ -880,7 +936,7 @@ interface SarifResult {
 
 interface SarifLocation {
   physicalLocation?: {
-    artifactLocation: { uri: string; uriBaseId: string };
+    artifactLocation: { uri: string; uriBaseId?: string };
     region: { startLine: number };
   };
   logicalLocations?: SarifLogicalLocation[];

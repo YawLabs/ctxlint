@@ -206,15 +206,35 @@ describe('runAudit .ctxlintignore', () => {
     });
   });
 
-  it('keeps first-matching-rule-wins across glob-scoped rules', async () => {
-    // Both rules match sub/CLAUDE.md's one finding; the first drops it, so the
-    // second has nothing left and is the one reported unused.
+  it('drops a finding once and credits every glob-scoped rule matching it', async () => {
+    // Both rules match sub/CLAUDE.md's one finding. Only one drop is counted,
+    // and the second rule is not reported as drift: it would take over the
+    // moment the first is removed.
     const { remaining, report } = await audit(
       'paths sub/*.md # first\npaths sub/CLAUDE.md # second\n',
     );
     expect(remaining).toEqual(['CLAUDE.md: src/root-missing.ts does not exist']);
     expect(report?.dropped).toBe(1);
-    expect(report?.unusedRules).toEqual([{ check: 'paths', reason: 'second' }]);
+    expect(report?.unusedRules).toEqual([]);
+  });
+
+  it('does not report a .ctxlintignore rule shadowed by a config rule as drift', async () => {
+    fs.writeFileSync(path.join(root, '.ctxlintignore'), 'paths # file rule\n');
+    const result = await runAudit(root, ['paths'], {
+      ignoreRules: [{ check: 'paths', reason: 'config rule' }],
+    });
+    expect(result.files.flatMap((f) => f.issues)).toEqual([]);
+    expect(result._meta?.ignoreReport?.dropped).toBe(2);
+    expect(result._meta?.ignoreReport?.unusedRules).toEqual([]);
+  });
+
+  it('does not report a config rule shadowed by a glob-scoped rule as drift', async () => {
+    fs.writeFileSync(path.join(root, '.ctxlintignore'), 'paths sub/*.md # sub only\n');
+    const result = await runAudit(root, ['paths'], {
+      ignoreRules: [{ check: 'paths', match: 'sub-missing', reason: 'config rule' }],
+    });
+    expect(result._meta?.ignoreReport?.dropped).toBe(1);
+    expect(result._meta?.ignoreReport?.unusedRules).toEqual([]);
   });
 
   it('noIgnoreFile skips the file entirely', async () => {
@@ -244,6 +264,26 @@ describe('runAudit repeated calls in one process', () => {
     expect(first.files.some((f) => f.path === '(project)' && f.issues.length > 0)).toBe(true);
     const second = await runAudit(root, ['contradictions']);
     expect(stable(second)).toEqual(stable(first));
+  });
+
+  it('sees files added between two calls without the caller resetting caches', async () => {
+    // A library caller does not know about resetPathsCache; the second audit
+    // must not suggest from the first one's file list.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ctxlint-rerun-'));
+    try {
+      fs.writeFileSync(path.join(root, 'package.json'), '{"name":"x"}');
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(path.join(root, 'CLAUDE.md'), '# R\n\nSee `src/widget.ts`.\n');
+      const suggestion = async () =>
+        (await runAudit(root, ['paths'])).files
+          .flatMap((f) => f.issues)
+          .find((i) => i.check === 'paths')?.suggestion;
+      expect(await suggestion()).toBeUndefined();
+      fs.writeFileSync(path.join(root, 'src', 'widgets.ts'), 'export {}\n');
+      expect(await suggestion()).toContain('src/widgets.ts');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('runs the requested checks, not a previous call’s, when the checks list changes', async () => {
@@ -719,6 +759,16 @@ describe('runAudit version skew', () => {
     const mcp = JSON.parse(auditText(result));
     expect(Object.keys(mcp).slice(0, 2)).toEqual(['summary', 'versionSkew']);
     expect(formatText(result)).toContain(`this checkout is v0.0.1 -- you are running v${VERSION}`);
+  });
+
+  it('is reported by runAuditOnContent too', async () => {
+    fs.writeFileSync(
+      path.join(root, 'package.json'),
+      '{"name":"@yawlabs/ctxlint","version":"0.0.1"}',
+    );
+    const file = path.join(root, 'CLAUDE.md');
+    const result = await runAuditOnContent(file, '# R\n', root, ['paths']);
+    expect(result.versionSkew).toEqual({ checkoutVersion: '0.0.1', runningVersion: VERSION });
   });
 
   it('is absent for another package or a matching version', async () => {

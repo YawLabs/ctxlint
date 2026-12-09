@@ -490,10 +490,13 @@ function extractCommandReferences(
     for (const m of inlineMatches) {
       const cmd = m[1].trim();
       if (COMMON_COMMANDS.test(cmd)) {
+        // The column is where the trimmed command starts, past the opening
+        // backtick AND any leading whitespace inside it (`  npm test`).
+        const leading = m[1].length - m[1].trimStart().length;
         commands.push({
           value: cmd,
           line: i + 1,
-          column: (m.index ?? 0) + 2,
+          column: (m.index ?? 0) + 2 + leading,
           section: getSectionForLine(i + 1, sections),
         });
       }

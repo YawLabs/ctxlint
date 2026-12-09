@@ -139,10 +139,13 @@ export function applyIgnoreRules(issues: LintIssue[], rules: IgnoreRule[]): Igno
       // match: regex against the message.
       if (rule.match && !rule.match.test(issue.message)) continue;
 
-      // First matching rule wins.
+      // The finding is dropped by the first matching rule, but every rule that
+      // matches it is credited as fired: a rule shadowed by an earlier one
+      // (a config rule ahead of the same .ctxlintignore rule) still does its
+      // job, and reporting it as never-fired drift invited deleting a rule
+      // that is needed the moment the other one goes.
       suppress = true;
       rule.fired = true;
-      break;
     }
     if (suppress) {
       dropped++;

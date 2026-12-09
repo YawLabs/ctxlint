@@ -215,8 +215,8 @@ describe('applyIgnoreRules', () => {
     });
   });
 
-  describe('precedence (first matching rule wins)', () => {
-    it('the first matching rule is recorded as fired, later overlapping rules are not', () => {
+  describe('overlapping rules', () => {
+    it('drops the finding once and credits every matching rule as fired', () => {
       const issues = [issue({ check: 'paths', message: 'release.yml not found' })];
       const rules: IgnoreRule[] = [
         { check: 'paths', match: 'release', reason: 'first' },
@@ -224,9 +224,9 @@ describe('applyIgnoreRules', () => {
       ];
       const result = applyIgnoreRules(issues, rules);
       expect(result.dropped).toBe(1);
-      // Only the second rule should appear in unusedRules.
-      expect(result.unusedRules).toHaveLength(1);
-      expect(result.unusedRules[0].reason).toBe('second (would also match)');
+      expect(result.keepMask).toEqual([false]);
+      // The shadowed second rule matched too, so it is not drift.
+      expect(result.unusedRules).toHaveLength(0);
     });
   });
 

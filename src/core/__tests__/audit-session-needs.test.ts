@@ -44,15 +44,30 @@ describe('runAudit session data needs', () => {
   });
 
   it('memories: stale-memory, duplicate-memory; unresolvable-sha also reads siblings', async () => {
-    for (const c of ['session-stale-memory', 'session-duplicate-memory']) {
-      scanSessionData.mockClear();
-      expect(await needsFor([c])).toEqual({ history: false, memories: true, siblings: false });
-    }
+    // Only duplicate-memory compares across projects, so it alone reads every
+    // project's memories; the others read the current project's.
+    expect(await needsFor(['session-stale-memory'])).toEqual({
+      history: false,
+      memories: 'current',
+      siblings: false,
+    });
+    scanSessionData.mockClear();
+    expect(await needsFor(['session-duplicate-memory'])).toEqual({
+      history: false,
+      memories: true,
+      siblings: false,
+    });
+    scanSessionData.mockClear();
+    expect(await needsFor(['session-stale-memory', 'session-duplicate-memory'])).toEqual({
+      history: false,
+      memories: true,
+      siblings: false,
+    });
     scanSessionData.mockClear();
     // unresolvable-sha matches sibling repo names to attribute a SHA elsewhere.
     expect(await needsFor(['session-unresolvable-sha'])).toEqual({
       history: false,
-      memories: true,
+      memories: 'current',
       siblings: true,
     });
   });

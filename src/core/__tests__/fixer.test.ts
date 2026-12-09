@@ -1093,6 +1093,47 @@ describe('applyFixes', () => {
     });
   });
 
+  describe('BOM-prefixed files', () => {
+    it('applies a line-1 column fix measured on BOM-less text and keeps the BOM', () => {
+      // The parser strips the BOM, so `src/old.ts` is at column 6 of the
+      // text it saw -- column 7 of the raw bytes.
+      const filePath = writeFixture('CLAUDE.md', '﻿See `src/old.ts` here.\n');
+      const summary = applyFixes(
+        oneFix(filePath, { line: 1, column: 6, oldText: 'src/old.ts', newText: 'src/new.ts' }),
+        { quiet: true },
+      );
+      expect(summary.totalFixes).toBe(1);
+      expect(fs.readFileSync(filePath, 'utf-8')).toBe('﻿See `src/new.ts` here.\n');
+    });
+  });
+
+  describe('skip lines name the file once, by its display path', () => {
+    it('does not repeat the absolute path on a read-failure skip', () => {
+      const gone = path.join(tmpDir, 'GONE.md');
+      const messages = captureLogs(() =>
+        applyFixes(oneFix(gone, { line: 1, oldText: 'a.ts', newText: 'b.ts' })),
+      );
+      expect(messages).toContain('GONE.md');
+      expect(messages).toContain('Skipped: ENOENT');
+      expect(messages).not.toContain(gone);
+    });
+
+    it('prints a skipped symlink relative to the project root', () => {
+      const real = writeFixture('REAL.md', 'See `src/old.ts`\n');
+      const link = path.join(tmpDir, 'CLAUDE.md');
+      try {
+        fs.symlinkSync(real, link);
+      } catch {
+        return; // no symlink privilege (Windows without developer mode)
+      }
+      const messages = captureLogs(() =>
+        applyFixes(oneFix(link, { line: 1, oldText: 'src/old.ts', newText: 'src/new.ts' })),
+      );
+      expect(messages).toContain('Skipped CLAUDE.md: symlink');
+      expect(messages).not.toContain(link);
+    });
+  });
+
   describe('JSON validity gate', () => {
     it('does not blame the fix for a BOM-prefixed JSON file', () => {
       const filePath = writeFixture(

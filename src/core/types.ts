@@ -298,8 +298,22 @@ export interface VersionSkew {
   runningVersion: string;
 }
 
+/**
+ * What a FileResult row is: a context file (or the `(project)` cross-file
+ * bucket), a project settings file carrying hook-coverage findings, an MCP
+ * config (or the `(mcp)` bucket), or the session / skill audit bucket.
+ */
+export type FileKind = 'context' | 'settings' | 'mcp' | 'session' | 'skill';
+
 export interface FileResult {
   path: string;
+  /**
+   * Set by runAudit / runAuditOnContent on every row, so the reporter groups
+   * a row without guessing from its path (a clean MCP config under a name the
+   * path rules don't know, e.g. CLINE_MCP_SETTINGS_PATH). Optional for
+   * results built elsewhere; the reporter falls back to issue and path rules.
+   */
+  kind?: FileKind;
   isSymlink: boolean;
   symlinkTarget?: string;
   tokens: number;
