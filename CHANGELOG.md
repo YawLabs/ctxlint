@@ -24,6 +24,7 @@ See [Versioning policy](#versioning-policy) below.
 
 ### Changed
 
+- **The `ctxlint` launcher's oam floor is now 0.23.1, up from 0.23.0.** `OAM_MIN` tracks the latest oam release. An oam host at 0.23.0 or earlier now hands off or falls back to Node instead of running the CLI in-process. `verify:oam-floor` hosted `ctxlint serve` on oam 0.23.1 through `oam run` (initialize + tools/list, 7 tools) on 2026-12-08.
 - **`mcp-security/hardcoded-api-key` needs a key-shaped value for the no-prefix heuristic.** Config words like `oauth-client-credentials` under `AUTH_MODE` are no longer flagged, and values flagged only by the heuristic are no longer autofixed to an unset `${VAR}` (which broke a working config).
 - **`mcp-security/http-no-tls` fires when an env ref sits only in the path, query or fragment**; it is skipped only when the ref is in the scheme or host.
 - **`--tokens` with `--format json|sarif` exits 2** instead of printing the text table where a JSON/SARIF document was expected. **`--depth` rejects** a value that is not a non-negative integer with exit 2.
