@@ -22,7 +22,8 @@
  * testable without a fixture project.
  */
 
-import { htmlCommentLineMask, nonProseLineMask } from '../../utils/markdown.js';
+import { classifyLines, type LineClass } from '../../utils/markdown.js';
+import { COMMAND_WRAPPERS } from './shell-words.js';
 
 /**
  * Commands whose EXIT STATUS is the reason to run them. Deliberately narrow:
@@ -117,20 +118,24 @@ const SCRIPT_SHORTHAND = new RegExp(
  * Wrappers that delegate to another command, keyed by name, with the flags of
  * each that consume a separate value (`npx -p pkg`, `nice -n 10`, `sudo -u u`).
  * Shared with cli-subcommands.ts so the two command scanners agree on what a
- * wrapper is -- the tables had already drifted (`command`/`nice` here only).
+ * wrapper is. The non-package wrappers ARE shell-words.ts's COMMAND_WRAPPERS,
+ * the table hook-coverage.ts and stripCommandPrefix read too: three private
+ * lists had drifted (`env`/`nohup`/`exec` were missing here, and sudo's `-h`
+ * was wrongly read as taking a value).
  *
- * How to refresh: add a wrapper only when its contract is "run argv[1..] as a
- * command". A flag that changes that (`command -v` looks a name up instead of
- * running it) is handled in stripWrapperTokens.
+ * How to refresh: a general wrapper goes in COMMAND_WRAPPERS; only a package
+ * runner belongs here. A flag that changes the contract (`command -v` looks a
+ * name up instead of running it) is handled in stripWrapperTokens.
  */
 export const WRAPPERS: Readonly<Record<string, readonly string[]>> = {
   npx: ['-p', '--package'],
   bunx: ['-p', '--package'],
-  sudo: ['-u', '-g', '-h', '-C'],
-  time: ['-f', '-o'],
-  command: [],
-  nice: ['-n'],
+  ...COMMAND_WRAPPERS,
 };
+
+/** Wrappers that accept `NAME=value` assignments before the command (`env FOO=1 tsc`). */
+const ASSIGNING_WRAPPERS = new Set(['env', 'sudo']);
+const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 /** Wrappers that run a PACKAGE's bin, so the next token may be `pkg@version`. */
 const PACKAGE_WRAPPERS = new Set(['npx', 'bunx']);
@@ -163,6 +168,9 @@ export function stripWrapperTokens(tokens: string[]): { rest: string[]; packageR
     while (i < rest.length && rest[i].startsWith('-')) {
       if (!rest[i].includes('=') && valueFlags.includes(rest[i])) i++;
       i++;
+    }
+    if (ASSIGNING_WRAPPERS.has(head)) {
+      while (i < rest.length && ENV_ASSIGNMENT.test(rest[i])) i++;
     }
     if (i >= rest.length) break; // a wrapper with nothing to wrap
     if (PACKAGE_WRAPPERS.has(head)) packageRunner = true;
@@ -329,8 +337,27 @@ function unwrap(part: string): string {
   let s = part.trim();
   // Leading environment assignments.
   s = s.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)+/, '');
-  const { rest } = stripWrapperTokens(s.split(/\s+/).filter(Boolean));
+  const { rest, packageRunner } = stripWrapperTokens(s.split(/\s+/).filter(Boolean));
+  // A package runner's next token names a PACKAGE (`@biomejs/biome`,
+  // `eslint@9`); classify the bin it runs, which for these tools is the
+  // unscoped package name.
+  if (packageRunner && rest.length > 0) rest[0] = packageBinName(rest[0]);
   return rest.join(' ').trim();
+}
+
+/** `@scope/name@1.2.3` -> `@scope/name`; `name@latest` -> `name`. */
+export function packageSpecName(spec: string): string {
+  const at = spec.indexOf('@', spec.startsWith('@') ? 1 : 0);
+  return at > 0 ? spec.slice(0, at) : spec;
+}
+
+/**
+ * The bin a package spec most likely runs: the unscoped package name
+ * (`@biomejs/biome@1.9` -> `biome`). A bare command (`tsc`) is returned as is.
+ */
+export function packageBinName(spec: string): string {
+  const pkg = packageSpecName(spec);
+  return pkg.slice(pkg.lastIndexOf('/') + 1);
 }
 
 /** Classify an already-unwrapped command as a direct verifier invocation. */
@@ -485,42 +512,40 @@ export interface FenceBlock {
   info: string;
 }
 
-// `[^\n]*`, not `.*`: `.` stops at `\r`, so a CRLF file's info string would
-// fail to match and every fence would read as untagged.
-const FENCE_DELIM = /^\s*(`{3,}|~{3,})([^\n]*)$/;
-
 /**
  * Fenced code blocks of a markdown line array.
  *
- * Fence MEMBERSHIP comes from utils/markdown.ts -- the same state machine the
- * prose checks use -- so this file and cli-subcommands.ts can no longer drift
- * from it (both used to hand-roll a tracker, and both got HTML comments and
- * fences wrong in different ways). This only splits that mask into blocks and
- * reads each opener's info string, which the shared mask does not expose. The
- * delimiter regex accepts `~~~` as well as backticks, so blocks of either kind
- * come out right as soon as the shared mask recognises them.
+ * Built entirely from utils/markdown.ts's classifyLines -- the same state
+ * machine the prose checks use -- including where each block OPENS and
+ * CLOSES (`fenceDelimiter`) and its info string (`fenceInfo`). Nothing here
+ * re-matches delimiters, so this file and cli-subcommands.ts cannot drift from
+ * the shared CommonMark rules: a closer must use the opener's character and be
+ * at least as long, so a 4-backtick markdown fence that SHOWS a 3-backtick
+ * bash block stays one block. (A local closer regex used to end it at the
+ * inner 3-backtick line, which put the rest of the outer fence's lines in the
+ * wrong pipefail scope.)
+ *
+ * `classes` lets a caller that already classified the lines (cli-subcommands)
+ * pass them in rather than scanning the file again.
  */
-export function fenceBlocks(lines: string[]): FenceBlock[] {
-  const nonProse = nonProseLineMask(lines);
-  const comment = htmlCommentLineMask(lines);
-  const fenced = (i: number) => nonProse[i] === true && comment[i] !== true;
-
+export function fenceBlocks(
+  lines: string[],
+  classes: readonly LineClass[] = classifyLines(lines),
+): FenceBlock[] {
   const out: FenceBlock[] = [];
   let i = 0;
   while (i < lines.length) {
-    if (!fenced(i)) {
+    // A block starts at a delimiter line; any fenced line before one is
+    // impossible (classifyLines only enters a fence on an opener).
+    if (!classes[i]?.fence) {
       i++;
       continue;
     }
-    const m = FENCE_DELIM.exec(lines[i]);
-    const marker = m ? m[1][0] : '`';
-    const closer = new RegExp(`^\\s*${marker === '`' ? '`' : '~'}{3,}`);
     let j = i + 1;
-    while (j < lines.length && fenced(j) && !closer.test(lines[j])) j++;
-    out.push({ open: i, close: j, info: m ? m[2].trim() : '' });
-    // A closer line is consumed; a block that ended because the mask did
-    // (unterminated at EOF) resumes scanning at j.
-    i = j < lines.length && fenced(j) ? j + 1 : j;
+    while (j < lines.length && classes[j].fence && !classes[j].fenceDelimiter) j++;
+    out.push({ open: i, close: j, info: classes[i].fenceInfo });
+    // A closer line is consumed; an unterminated block runs to EOF.
+    i = j + 1;
   }
   return out;
 }

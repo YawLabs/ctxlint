@@ -12,7 +12,7 @@ import { claudeConfigDir, homeDir } from '../../utils/claude-home.js';
 import { stripBom, fileExists } from '../../utils/fs.js';
 import { offsetToPosition } from '../../utils/positions.js';
 import type { LintIssue } from '../types.js';
-import { hookShellWords } from './shell-words.js';
+import { COMMAND_WRAPPERS, hookShellWords } from './shell-words.js';
 
 /**
  * hook-coverage/dead-hook — the INVERSE of tier-tokens/hard-enforcement-missing.
@@ -164,8 +164,18 @@ function expandPath(
     replacements.HOME = homes.home;
     replacements.USERPROFILE = homes.home;
   }
-  s = s.replace(/\$\{?([A-Z_][A-Z0-9_]*)\}?/g, (m, name: string) =>
-    Object.hasOwn(replacements, name) ? replacements[name] : m,
+  // `$NAME`, `${NAME}`, and the default forms `${NAME:-word}` / `${NAME-word}`:
+  // the documented vars are always set (and non-empty), so a default never
+  // applies and the expansion is the var itself. Any other `${NAME<op>...}`
+  // (`:+`, `:=`, `#`, `%`, ...) is left whole for the bail-out below -- the old
+  // `\$\{?NAME\}?` pattern matched just `${NAME` of `${NAME:-.}`, left `:-.}`
+  // glued to the path, and slipped past the bail-out as a "resolved" path.
+  s = s.replace(
+    /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?-[^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)/g,
+    (m, braced: string | undefined, bare: string | undefined) => {
+      const name = braced ?? bare ?? '';
+      return Object.hasOwn(replacements, name) ? replacements[name] : m;
+    },
   );
   // Windows-style %VAR% (settings authored on Windows). Expand the same
   // documented vars (case-insensitively, matching cmd.exe semantics); leave
@@ -298,8 +308,105 @@ function isWin32SlashFlag(token: string, platform: NodeJS.Platform): boolean {
   return platform === 'win32' && /^\/[A-Za-z?][A-Za-z0-9:?]*$/.test(token);
 }
 
-/** Prefix commands whose first non-flag word is itself a command. */
-const LAUNCHERS = new Set(['sudo', 'env', 'nohup', 'exec', 'time', 'nice', 'command']);
+/**
+ * A program that hands off to ANOTHER COMMAND (its first operand is itself a
+ * command, read recursively: `sudo tsx ./x.ts` runs tsx, which runs ./x.ts).
+ *
+ *  - valueFlags: flags that consume the following word (`timeout -s KILL`).
+ *  - inline: flags after which the command is inline code, not a word we can
+ *    read (`npx -c '...'`, `flock -c '...'`).
+ *  - sub: a first operand that is the runner's subcommand, skipped
+ *    (`bun run`, `deno run`, `pnpm exec`); with subRequired the handoff
+ *    happens ONLY after one (`pnpm install` runs nothing of ours).
+ *  - operands: positional words before the command (`timeout 10 cmd`,
+ *    `flock LOCKFILE cmd`).
+ *
+ * shell-words.ts's COMMAND_WRAPPERS (shared with exit-status.ts) are merged in
+ * below. These extra entries stay local: they have operands or subcommands
+ * that the shared table's other readers do not model.
+ */
+interface CommandRunner {
+  valueFlags: readonly string[];
+  inline?: readonly string[];
+  sub?: readonly string[];
+  subRequired?: boolean;
+  operands?: number;
+}
+const COMMAND_RUNNERS: Readonly<Record<string, CommandRunner>> = {
+  ...Object.fromEntries(
+    Object.entries(COMMAND_WRAPPERS).map(([name, valueFlags]) => [name, { valueFlags }]),
+  ),
+  timeout: { valueFlags: ['-s', '--signal', '-k', '--kill-after'], operands: 1 },
+  xargs: {
+    valueFlags: [
+      '-I',
+      '-n',
+      '--max-args',
+      '-L',
+      '--max-lines',
+      '-P',
+      '--max-procs',
+      '-d',
+      '--delimiter',
+      '-E',
+      '-s',
+      '--max-chars',
+      '-a',
+      '--arg-file',
+    ],
+  },
+  flock: {
+    valueFlags: ['-w', '--wait', '--timeout', '-E', '--conflict-exit-code'],
+    inline: ['-c', '--command'],
+    operands: 1,
+  },
+  stdbuf: { valueFlags: ['-i', '-o', '-e', '--input', '--output', '--error'] },
+  npx: { valueFlags: ['-p', '--package'], inline: ['-c', '--call'] },
+  bunx: { valueFlags: ['-p', '--package'] },
+  pnpm: {
+    valueFlags: ['-C', '--dir', '-F', '--filter', '--package'],
+    inline: ['-c', '--shell-mode'],
+    sub: ['exec', 'dlx'],
+    subRequired: true,
+  },
+  npm: {
+    valueFlags: ['-w', '--workspace', '-p', '--package', '--prefix'],
+    inline: ['-c', '--call'],
+    sub: ['exec', 'x'],
+    subRequired: true,
+  },
+  yarn: { valueFlags: ['--cwd', '-p', '--package'], sub: ['exec', 'dlx'], subRequired: true },
+  bun: {
+    valueFlags: ['--cwd', '-r', '--preload', '--config', '--env-file'],
+    inline: ['-e', '--eval', '-p', '--print'],
+    sub: ['run', 'x', 'exec'],
+  },
+  deno: {
+    valueFlags: ['-c', '--config', '--import-map', '--location', '--cert', '-L', '--log-level'],
+    sub: ['run'],
+  },
+  uv: {
+    valueFlags: [
+      '--with',
+      '--with-requirements',
+      '--with-editable',
+      '-p',
+      '--python',
+      '--project',
+      '--directory',
+      '--package',
+      '--env-file',
+      '--extra',
+      '--group',
+      '--index',
+    ],
+    sub: ['run'],
+    subRequired: true,
+  },
+  uvx: { valueFlags: ['--from', '--with', '-p', '--python'] },
+  // `cmd /c x.bat` / `cmd /k x.bat`: switches are `/x`; only /c and /k hand off.
+  cmd: { valueFlags: [], sub: ['/c', '/k'], subRequired: true },
+};
 /** Interpreters whose first non-flag argument is the script file they run. */
 const INTERPRETERS = new Set([
   'bash',
@@ -309,8 +416,6 @@ const INTERPRETERS = new Set([
   'dash',
   'ksh',
   'node',
-  'bun',
-  'deno',
   'tsx',
   'ts-node',
   'python',
@@ -318,24 +423,44 @@ const INTERPRETERS = new Set([
   'py',
   'ruby',
   'perl',
-  'npx',
   'pwsh',
   'powershell',
+  // `source x.sh` / `. x.sh` read the file into the current shell.
+  'source',
+  '.',
 ]);
+/** Shells, whose `+o` / `+O` option flags start with `+`, not `-`. */
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
 /** Flags after which the interpreter runs inline code, not a file. */
 const INLINE_CODE_FLAG = /^(?:-c|-e|-m|-p|--eval|--print|-command|-encodedcommand|-ec)$/i;
-/** Launcher flags that consume the following word (`sudo -u user`, `env -u NAME`). */
-const LAUNCHER_VALUE_FLAG = /^-[ugCDhpRrTU]$/;
 /** Interpreter flags that consume the following word. */
 const INTERPRETER_VALUE_FLAG =
   /^(?:-r|--require|--import|--loader|--experimental-loader|--package|-executionpolicy|-ep|-workingdirectory|-wd|-configurationname|-settingsfile)$/i;
+/** Per-interpreter flags that consume the following word (`bash -o pipefail`, `python -X utf8`). */
+const INTERPRETER_EXTRA_VALUE_FLAGS: Readonly<Record<string, readonly string[]>> = {
+  bash: ['-o', '+o', '-O', '+O', '--rcfile', '--init-file'],
+  sh: ['-o', '+o'],
+  zsh: ['-o', '+o'],
+  dash: ['-o', '+o'],
+  ksh: ['-o', '+o'],
+  python: ['-X', '-W'],
+  python3: ['-X', '-W'],
+  py: ['-X', '-W'],
+  ruby: ['-I'],
+};
+/**
+ * Shell reserved words that hand command position to the next word:
+ * `if x; then ./gate.sh; fi`, `! ./gate.sh`, `{ ./gate.sh; }`.
+ */
+const SHELL_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'while', 'until', 'do', '!', '{']);
 
 /**
- * Indices of the words a command line EXECUTES: each word in command position,
- * the command that `sudo` / `env` / ... launch, and the script file an
- * interpreter or launcher runs (`bash ./x`, `pwsh -File ./x.ps1`,
- * `node --flag ./x.mjs`). Everything else is an argument -- data the command
- * reads or writes, whatever its extension (`rm ./dist/bundle.js`).
+ * Indices of the words a command line EXECUTES: each word in command position
+ * (looking past shell keywords), the command that `sudo` / `env` / `timeout` /
+ * `npx` / `pnpm exec` / ... launch, and the script file an interpreter runs
+ * (`bash ./x`, `pwsh -File ./x.ps1`, `node --flag ./x.mjs`, `source ./x.sh`).
+ * Everything else is an argument -- data the command reads or writes,
+ * whatever its extension (`rm ./dist/bundle.js`).
  */
 function executedWordIndices(words: { text: string; commandStart: boolean }[]): Set<number> {
   const out = new Set<number>();
@@ -343,29 +468,53 @@ function executedWordIndices(words: { text: string; commandStart: boolean }[]): 
     if (i >= words.length || out.has(i)) return;
     out.add(i);
     const name = path
-      .basename(words[i].text.replace(/\\/g, '/'))
+      .basename(words[i].text.replace(/\\\\/g, '/'))
       .toLowerCase()
-      .replace(/\.exe$/, '');
-    const launcher = LAUNCHERS.has(name);
-    if (!launcher && !INTERPRETERS.has(name)) return;
+      .replace(/\\.exe$/, '');
+    if (SHELL_KEYWORDS.has(words[i].text)) {
+      mark(i + 1);
+      return;
+    }
+    const runner = Object.hasOwn(COMMAND_RUNNERS, name) ? COMMAND_RUNNERS[name] : undefined;
+    if (!runner && !INTERPRETERS.has(name)) return;
+    let operands = runner?.operands ?? 0;
+    let subSeen = false;
     for (let j = i + 1; j < words.length && !words[j].commandStart; j++) {
       const w = words[j].text;
+      if (runner) {
+        if (runner.sub && !subSeen && runner.sub.includes(w.toLowerCase())) {
+          subSeen = true;
+          continue;
+        }
+        if (runner.inline?.includes(w)) return;
+        if (!w.includes('=') && runner.valueFlags.includes(w)) {
+          j++;
+          continue;
+        }
+        if (w.startsWith('-') || (name === 'cmd' && w.startsWith('/'))) continue;
+        if (runner.subRequired && !subSeen) return;
+        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) continue;
+        if (operands > 0) {
+          operands--;
+          continue;
+        }
+        mark(j);
+        return;
+      }
       if (/^-file$|^-f$/i.test(w) && (name === 'pwsh' || name === 'powershell')) {
         if (j + 1 < words.length) out.add(j + 1);
         return;
       }
-      const takesValue = launcher
-        ? LAUNCHER_VALUE_FLAG.test(w)
-        : INTERPRETER_VALUE_FLAG.test(w) || (name === 'npx' && w === '-p');
-      if (!launcher && !takesValue && INLINE_CODE_FLAG.test(w)) return;
+      const takesValue =
+        INTERPRETER_VALUE_FLAG.test(w) ||
+        (INTERPRETER_EXTRA_VALUE_FLAGS[name]?.includes(w) ?? false);
       if (takesValue) {
         j++;
         continue;
       }
-      if (w.startsWith('-')) continue;
-      if (launcher && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) continue;
-      if (launcher) mark(j);
-      else out.add(j);
+      if (INLINE_CODE_FLAG.test(w)) return;
+      if (w.startsWith('-') || (SHELLS.has(name) && w.startsWith('+'))) continue;
+      out.add(j);
       return;
     }
   };
@@ -382,6 +531,14 @@ function executedWordIndices(words: { text: string; commandStart: boolean }[]): 
  * --flag"). Words are split shell-style (hookShellWords), `--flag=value` and
  * `VAR=value` contribute their value, and only path-shaped words are kept.
  *
+ * Only what the command EXECUTES is a candidate (executedWordIndices), for
+ * hooks and permission rules alike: an argument is data the command reads or
+ * writes, and its absence does not kill the gate (`gate.sh --out
+ * ./reports/last.json`, `test -f ./.claude/state/lock && exit 2`). A hook's
+ * `VAR=value` / `--flag=value` is the one exception: when the value is
+ * script-shaped (`HOOK=./.claude/hooks/x.sh run-hook`) it is the script the
+ * hook hands off to, so it is still checked.
+ *
  * `matcher` is set for permission rules, whose trailing `*` / `:*` is the
  * rule's prefix wildcard rather than part of a filename.
  */
@@ -394,7 +551,7 @@ function extractCommandPaths(
 ): PathCandidate[] {
   const out: PathCandidate[] = [];
   const words = hookShellWords(command);
-  const executed = matcher ? executedWordIndices(words) : null;
+  const executed = executedWordIndices(words);
   for (const [index, word] of words.entries()) {
     if (word.redirectTarget) continue;
     // `--config=./eslint.config.js`, `FOO=./x.sh`: the value is the path.
@@ -414,12 +571,19 @@ function extractCommandPaths(
     // safer than a false positive, per the module contract above).
     if (/[*?]/.test(pathToken)) continue;
     if (!looksLikePath(pathToken)) continue;
-    // A permission rule matches command TEXT, so an argument naming a missing
-    // path (`Bash(ls /api/v1)`, `Bash(rm -rf ./dist/)`) is a working rule.
     // Only a script the command actually executes -- the word in command
     // position, or the file an interpreter / launcher runs -- is worth
-    // reporting. An extension alone proves nothing (`rm ./dist/bundle.js`).
-    if (executed && (assigned || !executed.has(index))) continue;
+    // reporting. An argument naming a missing path is data: a permission rule
+    // matching `Bash(ls /api/v1)` still works, and a hook writing
+    // `--out ./reports/last.json` still runs. An extension alone proves
+    // nothing (`rm ./dist/bundle.js`). A hook's assignment naming a script is
+    // checked too (see above); a permission rule's never is -- it only
+    // matches text.
+    if (assigned) {
+      if (matcher || !SCRIPT_EXT.test(pathToken)) continue;
+    } else if (!executed.has(index)) {
+      continue;
+    }
     // Keep the original token in `raw` for the message; resolve the stripped form.
     out.push({
       raw: token,

@@ -1,14 +1,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { stripBom, type PackageJson } from '../../utils/fs.js';
-import {
-  htmlCommentLineMask,
-  inlineCodeSpans,
-  nonProseLineMask,
-  stripInlineHtmlComments,
-} from '../../utils/markdown.js';
+import { classifyLines, inlineCodeSpans, stripInlineHtmlComments } from '../../utils/markdown.js';
 import { closestMatch } from './closest-match.js';
-import { fenceBlocks, stripWrapperTokens } from './exit-status.js';
+import { fenceBlocks, packageSpecName, stripWrapperTokens } from './exit-status.js';
 
 /**
  * Static analysis behind `commands/unknown-subcommand`.
@@ -614,9 +609,9 @@ export function findBinInvocations(
   if (binNames.size === 0) return [];
   const out: BinInvocation[] = [];
   const lines = content.split('\n');
-  const comment = htmlCommentLineMask(lines);
-  const nonProse = nonProseLineMask(lines);
-  const blocks = fenceBlocks(lines);
+  // One classification pass feeds both the block split and the prose scan.
+  const classes = classifyLines(lines);
+  const blocks = fenceBlocks(lines, classes);
 
   const tryCandidate = (candidate: string, line: number, sink: BinInvocation[]) => {
     const hit = matchBinInvocation(candidate, binNames, options);
@@ -659,8 +654,8 @@ export function findBinInvocations(
   }
 
   for (let i = 0; i < lines.length; i++) {
-    // nonProse covers fenced lines (delimiters included) and comment lines.
-    if (nonProse[i] || comment[i]) continue;
+    // Fenced lines (delimiters included) and comment lines are not prose.
+    if (classes[i].fence || classes[i].comment) continue;
     // A self-contained `<!-- ... -->` leaves its line prose; blank the comment
     // itself so a command quoted inside it is not read.
     const line = stripInlineHtmlComments(lines[i]);
@@ -697,12 +692,6 @@ function readsAsCommand(inv: BinInvocation, known: Set<string> | null): boolean 
 
 function unquote(t: string): string {
   return t.replace(/^["']|["']$/g, '');
-}
-
-/** `@scope/name@1.2.3` -> `@scope/name`; `name@latest` -> `name`. */
-function packageSpecName(spec: string): string {
-  const at = spec.indexOf('@', spec.startsWith('@') ? 1 : 0);
-  return at > 0 ? spec.slice(0, at) : spec;
 }
 
 /** Normalize a path for comparing a documented script path with a bin entry. */

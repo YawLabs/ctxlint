@@ -79,8 +79,8 @@ export function maskCodeSpans(line: string, spans: CodeSpan[]): string {
  * Fences follow CommonMark matching (see classifyLines): ``` and ~~~ both
  * open a fence, and a closer must use the same character, be at least as long
  * as the opener, and carry no info string. classifyLines is the shared fence
- * scanner: parser.ts, skills.ts and suppressions.ts read it directly, and
- * cli-subcommands.ts and exit-status.ts read it through these masks.
+ * scanner: parser.ts, skills.ts, suppressions.ts, cli-subcommands.ts and
+ * exit-status.ts read it directly (fenceBlocks uses fenceDelimiter/fenceInfo).
  */
 export function nonProseLineMask(lines: string[]): boolean[] {
   return classifyLines(lines).map((c) => c.fence || c.comment);

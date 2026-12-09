@@ -49,6 +49,25 @@ describe('verifierName / filterName', () => {
     expect(verifierName('pnpm exec vitest run')).toBe('vitest');
   });
 
+  it('classifies the bin a package runner runs, not the package spec', () => {
+    expect(verifierName('npx @biomejs/biome check .')).toBe('biome');
+    expect(verifierName('npx eslint@9 .')).toBe('eslint');
+    expect(verifierName('bunx @biomejs/biome@1.9.4 check .')).toBe('biome');
+    expect(verifierName('pnpm dlx eslint@latest .')).toBe('eslint');
+    // Not a package runner: a scoped-looking first word is left alone.
+    expect(verifierName('@biomejs/biome check .')).toBeNull();
+  });
+
+  it('unwraps every shared command wrapper, with its value flags and assignments', () => {
+    expect(verifierName('env FOO=1 tsc --noEmit')).toBe('tsc');
+    expect(verifierName('env -u CI npx tsc')).toBe('tsc');
+    expect(verifierName('nohup vitest run')).toBe('vitest');
+    expect(verifierName('exec -a gate eslint .')).toBe('eslint');
+    expect(verifierName('sudo -u ci -g ci tsc')).toBe('tsc');
+    // sudo's `-h` is `--help` unless its value is attached; it takes no word.
+    expect(verifierName('sudo -h tsc')).toBe('tsc');
+  });
+
   it('matches two-token verifiers', () => {
     expect(verifierName('cargo test --all')).toBe('cargo test');
     expect(verifierName('go test ./...')).toBe('go test');
@@ -120,6 +139,15 @@ describe('analyzeMaskedExitStatus', () => {
     expect(r?.verifier).toBe('tsc');
     expect(r?.filter).toBe('head');
     expect(r?.kind).toBe('success-claim');
+  });
+
+  it('flags a package-spec verifier run through npx', () => {
+    const a = analyzeMaskedExitStatus('npx @biomejs/biome check . | tail -5; echo "exit=$?"');
+    expect(a?.verifier).toBe('biome');
+    expect(a?.kind).toBe('status-echo');
+    const b = analyzeMaskedExitStatus('npx eslint@9 . | tail && echo clean');
+    expect(b?.verifier).toBe('eslint');
+    expect(b?.kind).toBe('success-claim');
   });
 
   it('flags the `; echo "exit=$?"` shape, which reports the filter status', () => {
@@ -287,6 +315,30 @@ describe('fenceBlocks', () => {
       { open: 1, close: 3, info: 'bash title' },
       { open: 5, close: 7, info: '' },
     ]);
+  });
+
+  it('keeps a longer outer fence whole across a shorter inner one (CommonMark)', () => {
+    const lines = [
+      '````markdown',
+      '```bash',
+      'set -o pipefail',
+      '```',
+      'npx tsc | head && echo clean',
+      '````',
+      '~~~sh',
+      '```',
+      '~~~',
+    ];
+    expect(fenceBlocks(lines)).toEqual([
+      { open: 0, close: 5, info: 'markdown' },
+      { open: 6, close: 8, info: 'sh' },
+    ]);
+    // The pipefail is inside the same (outer) block as the masked line.
+    expect(pipefailInScope(lines, 5)).toBe(true);
+  });
+
+  it('runs an unterminated fence to EOF', () => {
+    expect(fenceBlocks(['x', '```bash', 'a'])).toEqual([{ open: 1, close: 3, info: 'bash' }]);
   });
 
   it('fenceLineIndex maps each body line to its block and nothing else', () => {

@@ -541,6 +541,16 @@ describe('hook-coverage/dead-hook false positives on correct settings', () => {
     const issues = await checkHookCoverage(tmpDir, homeDir);
     expect(issues).toHaveLength(1);
     expect(issues[0].message).toContain('"./.claude/hooks/nope.sh"');
+
+    // A non-script value is data the hook writes or reads, not a script.
+    writeSettings({
+      hooks: {
+        PostToolUse: [
+          { matcher: 'Edit', hooks: [{ command: 'OUT=./reports/x.json run-hook --log=./l/x' }] },
+        ],
+      },
+    });
+    expect(await checkHookCoverage(tmpDir, homeDir)).toEqual([]);
   });
 
   it.skipIf(process.platform !== 'win32')(
@@ -629,6 +639,162 @@ describe('hook-coverage/dead-hook false positives on correct settings', () => {
       expect(i.message).not.toContain('matches nothing');
       expect(i.suggestion).not.toContain('grants nothing');
     }
+  });
+
+  it('does not report a hook whose missing path is an argument, not what it runs', async () => {
+    writeHookScript('.claude/hooks/gate.sh');
+    writeSettings({
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: 'Bash',
+            hooks: [
+              { command: 'bash .claude/hooks/gate.sh --out ./reports/last.json' },
+              { command: 'test -f ./.claude/state/lock && exit 2' },
+              { command: 'bash .claude/hooks/gate.sh --report=./reports/last.json' },
+              { command: 'cmd &> ./logs/x.log ./not-run.sh' },
+            ],
+          },
+        ],
+      },
+    });
+    expect(await checkHookCoverage(tmpDir, homeDir)).toEqual([]);
+  });
+
+  it('still reports a hook that executes a missing script after a launcher', async () => {
+    writeSettings({
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: 'Bash',
+            hooks: [
+              { command: 'sudo -h ./.claude/hooks/a.sh' },
+              { command: 'nohup ./.claude/hooks/b.sh --out ./reports/x.json' },
+            ],
+          },
+        ],
+      },
+    });
+    const issues = await checkHookCoverage(tmpDir, homeDir);
+    expect(issues.map((i) => i.message.match(/"([^"]+)"/)?.[1])).toEqual([
+      './.claude/hooks/a.sh',
+      './.claude/hooks/b.sh',
+    ]);
+  });
+
+  it('reports a missing hook script behind runners, sourcing, value flags and shell keywords', async () => {
+    const commands = [
+      'npx tsx .claude/hooks/a.ts',
+      'npx -y -p tsx tsx .claude/hooks/b.ts',
+      'bun run .claude/hooks/c.ts',
+      'bun .claude/hooks/d.ts',
+      'deno run -A .claude/hooks/e.ts',
+      'uv run .claude/hooks/f.py',
+      'uv run --with rich python -X utf8 .claude/hooks/g.py',
+      'pnpm exec tsx .claude/hooks/h.ts',
+      'cmd /c .claude\\hooks\\i.bat',
+      'timeout 10 .claude/hooks/j.sh',
+      'timeout -s KILL 10 .claude/hooks/k.sh',
+      'bash -o pipefail .claude/hooks/l.sh',
+      'bash +O extglob .claude/hooks/m.sh',
+      'source .claude/hooks/n.sh',
+      '. .claude/hooks/o.sh',
+      'python -X utf8 .claude/hooks/p.py',
+      'if [ -x .claude/hooks/q.sh ]; then .claude/hooks/q.sh; fi',
+      '! .claude/hooks/r.sh',
+      '{ .claude/hooks/s.sh; }',
+      'flock /tmp/hook.lock .claude/hooks/t.sh',
+    ];
+    writeSettings({
+      hooks: {
+        PreToolUse: [{ matcher: 'Bash', hooks: commands.map((command) => ({ command })) }],
+      },
+    });
+    const issues = await checkHookCoverage(tmpDir, homeDir);
+    // The `[ -x ... ]` operand is data; the same script is reported once, as
+    // the word `then` hands command position to.
+    expect(issues.map((i) => i.message.match(/"([^"]+)"/)?.[1])).toEqual([
+      '.claude/hooks/a.ts',
+      '.claude/hooks/b.ts',
+      '.claude/hooks/c.ts',
+      '.claude/hooks/d.ts',
+      '.claude/hooks/e.ts',
+      '.claude/hooks/f.py',
+      '.claude/hooks/g.py',
+      '.claude/hooks/h.ts',
+      '.claude\\hooks\\i.bat',
+      '.claude/hooks/j.sh',
+      '.claude/hooks/k.sh',
+      '.claude/hooks/l.sh',
+      '.claude/hooks/m.sh',
+      '.claude/hooks/n.sh',
+      '.claude/hooks/o.sh',
+      '.claude/hooks/p.py',
+      '.claude/hooks/q.sh',
+      '.claude/hooks/r.sh',
+      '.claude/hooks/s.sh',
+      '.claude/hooks/t.sh',
+    ]);
+  });
+
+  it('does not treat a runner subcommand or operand as the script it runs', async () => {
+    writeSettings({
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: 'Bash',
+            hooks: [
+              // No exec/dlx: pnpm runs nothing of ours; the path is an argument.
+              { command: 'pnpm add ./vendor/pkg.js' },
+              // `cmd` without /c or /k hands nothing off.
+              { command: 'cmd /q ./not-run.bat' },
+              // flock's first operand is the lock file, not a command.
+              { command: 'flock ./.claude/state/hook.lock true' },
+              { command: 'npx -c "./not-run.sh"' },
+            ],
+          },
+        ],
+      },
+    });
+    expect(await checkHookCoverage(tmpDir, homeDir)).toEqual([]);
+  });
+
+  it('expands ${CLAUDE_PROJECT_DIR:-default} to the project dir', async () => {
+    writeHookScript('.claude/hooks/gate.sh');
+    writeSettings({
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: 'Bash',
+            hooks: [
+              { command: 'bash ${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/gate.sh' },
+              { command: 'bash "${CLAUDE_PROJECT_DIR-.}/.claude/hooks/gate.sh"' },
+              { command: 'bash ${CLAUDE_PROJECT_DIR}/.claude/hooks/gate.sh' },
+            ],
+          },
+        ],
+      },
+    });
+    expect(await checkHookCoverage(tmpDir, homeDir)).toEqual([]);
+
+    writeSettings({
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: 'Bash',
+            hooks: [
+              { command: 'bash ${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/gone.sh' },
+              // Any other operator cannot be resolved: skipped, never guessed.
+              { command: 'bash ${CLAUDE_PROJECT_DIR:+x}/.claude/hooks/gone.sh' },
+              { command: 'bash ${UNKNOWN_DIR:-.}/.claude/hooks/gone.sh' },
+            ],
+          },
+        ],
+      },
+    });
+    const issues = await checkHookCoverage(tmpDir, homeDir);
+    expect(issues).toHaveLength(1);
+    expect(issues[0].message).toContain('${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/gone.sh');
   });
 
   it('does not stat redirection targets', async () => {

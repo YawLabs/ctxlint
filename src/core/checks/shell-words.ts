@@ -15,16 +15,86 @@
  */
 
 /** A lone shell line-continuation marker: POSIX `\`, cmd `^`, PowerShell backtick. */
-export const CONTINUATION = /^[\\^`]$/;
+const CONTINUATION = /^[\\^`]$/;
 
 /**
  * Does the command go on to a line we do not see? Only a TRAILING marker is a
  * continuation: a command reference is one line, and mid-line each of these
  * characters is an escape (`\ ` is a literal space in POSIX sh, `^` and the
  * backtick escape the next character in cmd and PowerShell), not a line break.
+ *
+ * The marker may stand alone (`-pl core \`) or be glued to the last word
+ * (`-pl core\`): the shell reads both as a line break, and missing the glued
+ * form left the marker inside a selector (`core\`). shellWords has already
+ * removed quotes, so a quoted trailing backslash (`"C:\dir\"`) reads as a
+ * continuation too -- the conservative direction, since a continued command
+ * is skipped rather than checked.
  */
 export function endsWithContinuation(words: string[]): boolean {
-  return words.length > 1 && CONTINUATION.test(words[words.length - 1]);
+  const last = words[words.length - 1];
+  if (last === undefined) return false;
+  if (CONTINUATION.test(last)) return words.length > 1;
+  return /[\\^`]$/.test(last);
+}
+
+/**
+ * Wrappers that run their argv[1..] as a command, keyed by name, with the
+ * flags of each that consume a SEPARATE value (`sudo -u user`, `nice -n 10`,
+ * `env -u NAME`). The one table behind every command scanner that has to see
+ * past a wrapper -- stripCommandPrefix here, hook-coverage.ts's launchers and
+ * exit-status.ts's WRAPPERS (which adds the package runners) -- so they cannot
+ * drift apart again; they had, three ways.
+ *
+ * A flag whose value is optional and must be attached is NOT listed: sudo's
+ * `-h` is getopt `h::`, so a bare `sudo -h` is `--help` and the next word is
+ * not its value (only `-hhost` / `--host=host` names a host).
+ *
+ * How to refresh: add a wrapper only when its contract is "run argv[1..] as a
+ * command"; list a flag only when its value is a separate word. A `--flag=v`
+ * spelling never needs listing (callers skip any flag containing `=`).
+ */
+export const COMMAND_WRAPPERS: Readonly<Record<string, readonly string[]>> = {
+  sudo: [
+    '-u',
+    '--user',
+    '-g',
+    '--group',
+    '-C',
+    '--close-from',
+    '-D',
+    '--chdir',
+    '-p',
+    '--prompt',
+    '-R',
+    '--chroot',
+    '-r',
+    '--role',
+    '-t',
+    '--type',
+    '-T',
+    '--command-timeout',
+    '-U',
+    '--other-user',
+    '-a',
+    '--auth-type',
+    '-c',
+    '--login-class',
+  ],
+  env: ['-u', '--unset', '-C', '--chdir', '-S', '--split-string'],
+  nohup: [],
+  exec: ['-a'],
+  time: ['-f', '--format', '-o', '--output'],
+  nice: ['-n', '--adjustment'],
+  command: [],
+};
+
+/** True when `flag` of wrapper `name` consumes the following word. */
+export function wrapperFlagTakesValue(name: string, flag: string): boolean {
+  return (
+    Object.hasOwn(COMMAND_WRAPPERS, name) &&
+    !flag.includes('=') &&
+    COMMAND_WRAPPERS[name].includes(flag)
+  );
 }
 
 /**
@@ -101,7 +171,7 @@ export function stripCommandPrefix(words: string[]): string[] {
       i++;
       while (words[i] !== undefined && words[i].startsWith('-')) {
         // `sudo -u user`, `sudo -g group`, `env -u NAME` consume a value.
-        if (/^-[ugCDhpRrTU]$/.test(words[i])) i++;
+        if (wrapperFlagTakesValue(w, words[i])) i++;
         i++;
       }
       continue;
@@ -237,6 +307,10 @@ export function hookShellWords(command: string): ShellWord[] {
     }
     if (HOOK_SHELL_OPERATOR.test(ch)) {
       flush();
+      // `&>` / `&>>` redirect stdout and stderr; the `&` is part of the
+      // redirection, not a background operator, so it must not put the word
+      // after the target (`cmd &> log ./x.sh`) in command position.
+      if (ch === '&' && command[i + 1] === '>') continue;
       // `>&1` keeps the redirect pending for the fd word that follows.
       if (ch === '&' && redirect) continue;
       redirect = false;
