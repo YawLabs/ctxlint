@@ -78,13 +78,21 @@ describe('release.sh MCP Registry calls', () => {
     expect(releaseSh).not.toMatch(/^\s*MCP_REGISTRY_TOKEN=/m);
     expect(releaseSh).not.toMatch(/\$\(gh auth token\)/);
     // Every login -- the first, the refresh before attempt 1 and the retry
-    // refresh -- uses the checked token.
+    // refresh -- uses the checked token, handed over in MCP_GITHUB_TOKEN so
+    // the PAT never sits in the process list.
     const logins = code(releaseSh)
       .split('\n')
       .filter((line) => /"\$MP" login github/.test(line) && !line.includes("'$MP'"));
     expect(logins.length).toBe(3);
     for (const login of logins)
-      expect(login).toMatch(/login github -token "\$MCP_REGISTRY_LOGIN_TOKEN"/);
+      expect(login).toMatch(
+        /^\s*MCP_GITHUB_TOKEN="\$MCP_REGISTRY_LOGIN_TOKEN" mcp_bounded "\$MP" login github /,
+      );
+    // No -token on any command line, the printed resume hints included.
+    expect(code(releaseSh)).not.toMatch(/login github -token/);
+    expect(code(releaseSh)).toContain(
+      `MCP_GITHUB_TOKEN=\\"\\$MCP_REGISTRY_TOKEN\\" '$MP' login github`,
+    );
   });
 
   // mcp-publisher reads MCP_GITHUB_TOKEN when -token is empty (github-at.go,
@@ -190,6 +198,64 @@ function runHelpers(cwd: string, script: string): string {
     encoding: 'utf8',
   });
 }
+
+describe.skipIf(!BASH)('release.sh registry login', () => {
+  // The login line exactly as release.sh writes it, run against a stand-in
+  // mcp-publisher: an assignment in front of the shell function mcp_bounded
+  // has to reach the process it runs, with and without timeout(1), and the
+  // token must not be among its arguments.
+  const mcpBounded = between('mcp_bounded() {', '\n}\n') + '\n}\n';
+  const loginLine = code(releaseSh)
+    .split('\n')
+    .find((line) => line.includes('mcp_bounded "$MP" login github'));
+  const login = (loginLine ?? '').replace(/>\/dev\/null.*$/, '').trim();
+
+  it.each([
+    ['without timeout(1)', ''],
+    ['through timeout(1)', 'timeout'],
+  ])(
+    'hands the token to mcp-publisher in its environment, %s',
+    (_label, timeoutBin) => {
+      expect(login).toMatch(/^MCP_GITHUB_TOKEN=/);
+      const dir = mkdtempSync(path.join(tmpdir(), 'ctxlint-release-login-'));
+      tmpDirs.push(dir);
+      const fake = path.join(dir, 'fake-mcp-publisher').replace(/\\/g, '/');
+      writeFileSync(fake, '#!/bin/sh\necho "env=${MCP_GITHUB_TOKEN:-unset} args=$*"\n');
+      const out = execFileSync(
+        BASH as string,
+        [
+          '-c',
+          [
+            'set -euo pipefail',
+            'MCP_TIMEOUT_READY=1',
+            `MCP_TIMEOUT_BIN='${timeoutBin}'`,
+            'MCP_PUBLISH_TIMEOUT_S=60',
+            'MCP_PUBLISH_KILL_AFTER_S=5',
+            mcpBounded,
+            `MP='${fake}'`,
+            'chmod +x "$MP"',
+            login,
+            'echo "after=${MCP_GITHUB_TOKEN:-unset}"',
+          ].join('\n'),
+        ],
+        {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            MCP_GITHUB_TOKEN: '',
+            MCP_REGISTRY_LOGIN_TOKEN: 'ghp_FakeToken123',
+          },
+          timeout: BASH_TIMEOUT_MS,
+        },
+      );
+      expect(out).toContain('env=ghp_FakeToken123 args=login github');
+      expect(out).not.toMatch(/args=.*ghp_/);
+      // Scoped to the one command: the release script's own shell keeps none.
+      expect(out).toContain('after=unset');
+    },
+    BASH_TIMEOUT_MS,
+  );
+});
 
 describe.skipIf(!BASH)('release.sh registry_token_accepted', () => {
   const fn = between('registry_token_accepted() {', '\n}\n') + '\n}\n';

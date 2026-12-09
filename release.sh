@@ -387,7 +387,7 @@ fi
 # Sets MCP_REGISTRY_LOGIN_TOKEN; MCP_REGISTRY_TOKEN itself is never rewritten.
 resolve_registry_auth() {
   MCP_REGISTRY_LOGIN_TOKEN="${MCP_REGISTRY_TOKEN:-}"
-  local routes="Publishing io.github.YawLabs/* needs 'mcp-publisher login github -token <classic PAT with the read:org scope>': set MCP_REGISTRY_TOKEN to a classic personal access token (ghp_) with read:org, owned by a YawLabs org Owner. The interactive 'mcp-publisher login github' cannot read org roles, and a gho_ token from 'gh auth token' is refused."
+  local routes="Publishing io.github.YawLabs/* needs a classic personal access token (ghp_) with read:org, owned by a YawLabs org Owner, in MCP_REGISTRY_TOKEN (this script hands it to 'mcp-publisher login github' as MCP_GITHUB_TOKEN). The interactive 'mcp-publisher login github' cannot read org roles, and a gho_ token from 'gh auth token' is refused."
   if [ -z "$MCP_REGISTRY_LOGIN_TOKEN" ]; then
     fail "MCP_REGISTRY_TOKEN is unset. ${routes}"
   fi
@@ -969,7 +969,7 @@ mcp_bounded() {
 # answering, not a bad credential, and the failure says so instead.
 mcp_login_fail() {
   if [ -n "${MCP_BOUNDED_STOPPED:-}" ]; then
-    fail "The MCP Registry did not answer the mcp-publisher login within ${MCP_PUBLISH_TIMEOUT_S}s. ALREADY LANDED: npm @yawlabs/ctxlint@${VERSION} and GitHub release v${VERSION} -- ONLY the MCP Registry entry is missing. Re-running ./release.sh ${VERSION} is safe but redoes every gate of steps 1-3 for this one call, so once the registry answers, complete just this step with: cd '$SCRIPT_DIR' && '$MP' login github -token \"\$MCP_REGISTRY_TOKEN\" && '$MP' publish"
+    fail "The MCP Registry did not answer the mcp-publisher login within ${MCP_PUBLISH_TIMEOUT_S}s. ALREADY LANDED: npm @yawlabs/ctxlint@${VERSION} and GitHub release v${VERSION} -- ONLY the MCP Registry entry is missing. Re-running ./release.sh ${VERSION} is safe but redoes every gate of steps 1-3 for this one call, so once the registry answers, complete just this step with: cd '$SCRIPT_DIR' && MCP_GITHUB_TOKEN=\"\$MCP_REGISTRY_TOKEN\" '$MP' login github && '$MP' publish"
   fi
   fail "$1"
 }
@@ -1084,7 +1084,7 @@ else
     fi
   fi
 
-  # Log in with a GitHub PAT via `login github -token <PAT>`. At login the
+  # Log in with a GitHub PAT via `login github`. At login the
   # registry reads the org roles this token can see, and grants io.github.YawLabs/* only
   # to a YawLabs org Owner (read:org lets it read them; so do repo, user,
   # write:org and admin:org). It enforces the grant only at publish: a token
@@ -1093,15 +1093,17 @@ else
   # MCP_REGISTRY_TOKEN is checked again here, at the step boundary, by the
   # same resolve_registry_auth pre-flight ran: a classic PAT (ghp_) or a stop.
   # There is no `gh auth token` fallback: the registry refuses gh's gho_ token.
-  # The token goes on the command line (-token), so it is visible in the
-  # process list for the second the login runs. mcp-publisher also reads
-  # MCP_GITHUB_TOKEN when -token is empty (github-at.go, v1.3.6 through
-  # v1.8.23); without either it starts the interactive device flow, whose
-  # session cannot publish an org namespace. The token is never echoed or
+  # The token goes in through MCP_GITHUB_TOKEN, scoped to the one command, not
+  # on the command line, so it never shows in the process list: mcp-publisher
+  # reads MCP_GITHUB_TOKEN when -token is empty (cmd/publisher/auth/
+  # github-at.go, v1.3.6 through the pinned v1.8.23). Without either it starts
+  # the interactive device flow, whose session cannot publish an org namespace.
+  # An assignment in front of a shell function (mcp_bounded) is exported to
+  # the commands the function runs, timeout(1) and mcp-publisher included. The token is never echoed or
   # logged here (the login's stdout goes to /dev/null).
   resolve_registry_auth
-  mcp_bounded "$MP" login github -token "$MCP_REGISTRY_LOGIN_TOKEN" >/dev/null \
-    || mcp_login_fail "mcp-publisher login failed -- its output is above. A 401 there is the registry refusing the token exchange: most often MCP_REGISTRY_TOKEN is invalid, expired or revoked, though the registry answers 401 when GitHub's own API fails too. A 429, a 5xx or a connection error is the registry or the network. ALREADY LANDED: npm @yawlabs/ctxlint@${VERSION} and GitHub release v${VERSION} -- ONLY the MCP Registry entry is missing. Re-running ./release.sh ${VERSION} is safe but redoes every gate of steps 1-3 for this one call, so once the cause is fixed, complete just this step with: cd '$SCRIPT_DIR' && '$MP' login github -token \"\$MCP_REGISTRY_TOKEN\" && '$MP' publish"
+  MCP_GITHUB_TOKEN="$MCP_REGISTRY_LOGIN_TOKEN" mcp_bounded "$MP" login github >/dev/null \
+    || mcp_login_fail "mcp-publisher login failed -- its output is above. A 401 there is the registry refusing the token exchange: most often MCP_REGISTRY_TOKEN is invalid, expired or revoked, though the registry answers 401 when GitHub's own API fails too. A 429, a 5xx or a connection error is the registry or the network. ALREADY LANDED: npm @yawlabs/ctxlint@${VERSION} and GitHub release v${VERSION} -- ONLY the MCP Registry entry is missing. Re-running ./release.sh ${VERSION} is safe but redoes every gate of steps 1-3 for this one call, so once the cause is fixed, complete just this step with: cd '$SCRIPT_DIR' && MCP_GITHUB_TOKEN=\"\$MCP_REGISTRY_TOKEN\" '$MP' login github && '$MP' publish"
 
   # npm propagation gate. npm accepts a publish and then can take minutes to
   # serve the new version ("Your package is being processed and may take a few
@@ -1142,7 +1144,7 @@ else
   # `$MCP_REGISTRY_TOKEN` for the reader's shell to expand -- expanding it here
   # would print a live GitHub token into the terminal (and into whatever log
   # captures it).
-  MCP_FIX_CMD="cd '$SCRIPT_DIR' && '$MP' login github -token \"\$MCP_REGISTRY_TOKEN\" && '$MP' publish"
+  MCP_FIX_CMD="cd '$SCRIPT_DIR' && MCP_GITHUB_TOKEN=\"\$MCP_REGISTRY_TOKEN\" '$MP' login github && '$MP' publish"
   MCP_FAIL_MSG="mcp-publisher publish failed for v${VERSION}. ALREADY LANDED: npm @yawlabs/ctxlint@${VERSION} and GitHub release v${VERSION} -- ONLY the MCP Registry entry is missing. Re-running ./release.sh ${VERSION} is safe but redoes every gate of steps 1-3 for this one call, so fix the cause, then complete just this step with: ${MCP_FIX_CMD}"
 
   # Four attempts, spaced 30s, 60s, then 90s (180s in all), and ONLY for the
@@ -1170,7 +1172,7 @@ else
   # ctxlint logs in BEFORE its npm gate above, which can run past the
   # registry token's 5 minutes on its own; refresh it right before the first
   # attempt too, not only between retries.
-  mcp_bounded "$MP" login github -token "$MCP_REGISTRY_LOGIN_TOKEN" >/dev/null \
+  MCP_GITHUB_TOKEN="$MCP_REGISTRY_LOGIN_TOKEN" mcp_bounded "$MP" login github >/dev/null \
     || warn "mcp-publisher login refresh failed -- the next attempt may be refused as unauthorized"
 
   # The registry's OWN transient answers are retried on the same clock too:
@@ -1276,7 +1278,7 @@ else
     # before its 504 arrives, so the waits plus four slow attempts can outlast
     # the token the login above issued -- and an expired token is a 401 that
     # fails the step.
-    mcp_bounded "$MP" login github -token "$MCP_REGISTRY_LOGIN_TOKEN" >/dev/null \
+    MCP_GITHUB_TOKEN="$MCP_REGISTRY_LOGIN_TOKEN" mcp_bounded "$MP" login github >/dev/null \
       || warn "mcp-publisher login refresh failed -- the next attempt may be refused as unauthorized"
     MCP_ATTEMPT=$((MCP_ATTEMPT + 1))
   done
