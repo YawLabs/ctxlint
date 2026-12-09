@@ -23,7 +23,9 @@
 #   - gh CLI authenticated (gh auth status)
 #   - MCP_REGISTRY_TOKEN set to a classic GitHub PAT (ghp_) with read:org,
 #     owned by a YawLabs org Owner (step 8; no gh-token fallback)
-#   - on main, with origin/main not ahead of it
+#   - on main, with origin/main not ahead of it -- or, resuming a run whose
+#     push already landed, at the v<version> tag origin has, with origin/main
+#     containing it
 # =============================================================================
 
 set -euo pipefail
@@ -283,6 +285,25 @@ registry_token_accepted() {
   [[ "$1" =~ ^ghp_[A-Za-z0-9]+$ ]]
 }
 
+# True when this release's push already happened: v$VERSION exists locally and
+# on origin, as the same tag object, and names HEAD. Reads git and origin on
+# every call, never a cached answer. Called only in conditions (set -e does not
+# apply there), so a failed read is simply "not pushed".
+#
+# Pre-flight and step 5 both use it. A resume in that state pushes nothing, so
+# origin/main moving on past the release commit is harmless -- and requiring
+# HEAD to contain origin/main made the resume impossible, since pulling moves
+# HEAD off the tag and step 5's tag-at-HEAD check then refuses. That case only
+# requires origin/main to contain HEAD, i.e. the release commit really landed
+# on main. Ported from tailscale-mcp 2a8617e.
+release_tag_pushed_at_head() {
+  git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null || return 1
+  [ "$(git rev-parse "v${VERSION}^{commit}")" = "$(git rev-parse HEAD)" ] || return 1
+  local origin_tag_sha
+  origin_tag_sha=$(git ls-remote --tags origin "refs/tags/v${VERSION}" 2>/dev/null | awk '{print $1}' || true)
+  [ -n "$origin_tag_sha" ] && [ "$origin_tag_sha" = "$(git rev-parse "refs/tags/v${VERSION}")" ]
+}
+
 # ---- Resolve version ----
 VERSION="${1:-}"
 
@@ -331,19 +352,28 @@ if [ "$BRANCH" != "main" ]; then
 fi
 git fetch --quiet origin main || fail "git fetch origin main failed -- cannot tell whether main is behind origin"
 CURRENT_VERSION=$(node -p "require('./package.json').version")
-BEHIND=$(git rev-list --count HEAD..origin/main)
-if [ "$BEHIND" != "0" ]; then
-  # A resume whose tag already reached origin must not be told to pull: a pull
-  # moves HEAD off the tag, and steps 6-8 would then publish a dist built from
-  # commits the tag does not contain (step 5 refuses that too, but only after
-  # the gates have run again).
-  if [ "$CURRENT_VERSION" = "$VERSION" ] \
-    && git ls-remote --exit-code --tags origin "refs/tags/v${VERSION}" >/dev/null 2>&1; then
-    fail "main is $BEHIND commit(s) behind origin/main, and v${VERSION} is already on origin. Do NOT pull: the steps left must publish exactly the tagged commit, and a pull moves HEAD off it. This run cannot finish from main as it stands (step 5's push of main would be rejected); finish the remaining steps (npm publish, GitHub release, MCP Registry) from a checkout of v${VERSION}."
+if release_tag_pushed_at_head; then
+  # A resume whose push already landed: step 5 pushes nothing, so origin/main
+  # may be ahead -- it only has to contain the release commit.
+  if ! git merge-base --is-ancestor HEAD origin/main; then
+    fail "v${VERSION} is on origin at HEAD ($(git rev-parse --short HEAD)), but origin/main ($(git rev-parse --short origin/main)) does not contain that commit -- the release commit never landed on main. Resolve that before re-running."
   fi
-  fail "main is $BEHIND commit(s) behind origin/main -- pull (and re-test) before releasing."
+  info "On main at v${VERSION}, which origin already has -- origin/main contains it, nothing will be pushed"
+else
+  BEHIND=$(git rev-list --count HEAD..origin/main)
+  if [ "$BEHIND" != "0" ]; then
+    # A resume whose tag already reached origin must not be told to pull: a
+    # pull moves HEAD off the tag, and steps 6-8 would then publish a dist
+    # built from commits the tag does not contain (step 5 refuses that too,
+    # but only after the gates have run again).
+    if [ "$CURRENT_VERSION" = "$VERSION" ] \
+      && git ls-remote --exit-code --tags origin "refs/tags/v${VERSION}" >/dev/null 2>&1; then
+      fail "main is $BEHIND commit(s) behind origin/main, and v${VERSION} is already on origin but not at HEAD. Do NOT pull: the steps left must publish exactly the tagged commit, and a pull moves HEAD off it. Re-run from main at v${VERSION}'s commit (git fetch origin tag v${VERSION} first if the tag is missing here): a resume whose tag is on origin at HEAD pushes nothing and only needs origin/main to contain it."
+    fi
+    fail "main is $BEHIND commit(s) behind origin/main -- pull (and re-test) before releasing."
+  fi
+  info "On main, not behind origin/main"
 fi
-info "On main, not behind origin/main"
 
 # ---- MCP Registry credential (step 8) ----
 # Checked HERE, in pre-flight, so a credential the registry will refuse stops
@@ -721,13 +751,22 @@ if [ -n "$ORIGIN_TAG_SHA" ]; then
   fi
 fi
 
-# --atomic, and this one tag by name: either main and v${VERSION} both land or
-# neither does. `git push origin main --tags` was neither -- an origin/main
-# ahead of this one rejected main while the tag still landed, and every stray
-# local tag went up with it.
-git push --atomic origin main "refs/tags/v${VERSION}" \
-  || fail "git push failed -- see above. --atomic, so origin has neither main nor the tag from this push. LANDED LOCALLY ONLY: the v${VERSION} commit and tag. Fix the cause (git pull --rebase if main moved, then re-tag), then re-run ./release.sh ${VERSION}."
-info "Pushed main and v${VERSION} to origin"
+# A resume whose tag and commit are already on origin pushes nothing: with
+# origin/main moved on past the release commit, pushing main would be refused
+# as a non-fast-forward. Fetched and re-read here, not carried over from
+# pre-flight. A failed fetch falls through to the push, which then says why.
+if git fetch --quiet origin main && release_tag_pushed_at_head \
+  && git merge-base --is-ancestor HEAD origin/main; then
+  info "v${VERSION} and its commit are already on origin -- nothing to push"
+else
+  # --atomic, and this one tag by name: either main and v${VERSION} both land
+  # or neither does. `git push origin main --tags` was neither -- an
+  # origin/main ahead of this one rejected main while the tag still landed,
+  # and every stray local tag went up with it.
+  git push --atomic origin main "refs/tags/v${VERSION}" \
+    || fail "git push failed -- see above. --atomic, so origin has neither main nor the tag from this push. LANDED LOCALLY ONLY: the v${VERSION} commit and tag. Fix the cause (git pull --rebase if main moved, then re-tag), then re-run ./release.sh ${VERSION}."
+  info "Pushed main and v${VERSION} to origin"
+fi
 
 # =============================================================================
 # True when the npm registry ITSELF serves this version: a 200 from the

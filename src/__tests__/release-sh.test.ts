@@ -554,3 +554,92 @@ describe.skipIf(!BASH)('release.sh syntax', () => {
     BASH_TIMEOUT_MS,
   );
 });
+
+// A resume whose push already landed used to be unfinishable: origin/main
+// moving on past the release commit failed pre-flight's "behind origin/main"
+// check, and pulling moved HEAD off the tag, which step 5 then refused.
+describe('release.sh resume after the push', () => {
+  it('needs only origin/main to contain HEAD once the tag is on origin at HEAD', () => {
+    const pre = preflight();
+    expect(pre).toMatch(
+      /if release_tag_pushed_at_head; then\n {2}if ! git merge-base --is-ancestor HEAD origin\/main; then\n {4}fail /,
+    );
+    // Decided before the behind-origin check that would refuse it.
+    expect(pre.indexOf('if release_tag_pushed_at_head; then')).toBeLessThan(
+      pre.indexOf('BEHIND=$(git rev-list --count HEAD..origin/main)'),
+    );
+    // Defined before pre-flight calls it.
+    expect(releaseSh.indexOf('release_tag_pushed_at_head() {')).toBeLessThan(
+      releaseSh.indexOf('# ---- Pre-flight checks ----'),
+    );
+  });
+
+  it('skips the push in step 5, re-reading origin rather than trusting pre-flight', () => {
+    const step5 = stepBody(5);
+    expect(step5).toMatch(
+      /if git fetch --quiet origin main && release_tag_pushed_at_head \\\n\s*&& git merge-base --is-ancestor HEAD origin\/main; then\n\s*info "[^"]*nothing to push"\nelse\n\s*git push --atomic/,
+    );
+  });
+});
+
+describe.skipIf(!BASH)('release.sh release_tag_pushed_at_head', () => {
+  const fn = between('release_tag_pushed_at_head() {', '\n}\n') + '\n}\n';
+  /** git in `cwd`, failing with git's own stderr rather than just the command. */
+  const git = (cwd: string, ...args: string[]) => {
+    try {
+      return execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      throw new Error(`git ${args.join(' ')}: ${String((e as { stderr?: Buffer }).stderr)}`, {
+        cause: e,
+      });
+    }
+  };
+  const pushedAtHead = (cwd: string) =>
+    execFileSync(
+      BASH as string,
+      ['-c', `VERSION=0.2.0\n${fn}if release_tag_pushed_at_head; then echo yes; else echo no; fi`],
+      { cwd, encoding: 'utf8' },
+    ).trim();
+
+  it(
+    'is true only for a local tag at HEAD that origin has as the same tag object',
+    () => {
+      const dir = scratchRepo();
+      const origin = mkdtempSync(path.join(tmpdir(), 'ctxlint-release-origin-'));
+      tmpDirs.push(origin);
+      git(origin, 'init', '-q', '--bare');
+      git(dir, 'remote', 'add', 'origin', origin);
+      git(dir, 'push', '-q', 'origin', 'main');
+
+      expect(pushedAtHead(dir), 'no tag').toBe('no');
+      git(dir, 'tag', '-a', 'v0.2.0', '-m', 'v0.2.0');
+      expect(pushedAtHead(dir), 'tagged, not pushed').toBe('no');
+      git(dir, 'push', '-q', 'origin', 'refs/tags/v0.2.0');
+      expect(pushedAtHead(dir), 'tagged and pushed').toBe('yes');
+
+      // origin/main moving on does not change the answer: the tag still names HEAD.
+      const other = mkdtempSync(path.join(tmpdir(), 'ctxlint-release-clone-'));
+      tmpDirs.push(other);
+      git(other, 'clone', '-q', '-b', 'main', origin, '.');
+      git(other, 'config', 'user.email', 'test@example.invalid');
+      git(other, 'config', 'user.name', 'test');
+      git(other, 'config', 'commit.gpgsign', 'false');
+      git(other, 'commit', '-q', '--allow-empty', '-m', 'later');
+      git(other, 'push', '-q', 'origin', 'main');
+      expect(pushedAtHead(dir), 'origin/main ahead').toBe('yes');
+
+      // A different local tag object at the same commit is drift, not "pushed".
+      git(dir, 'tag', '-d', 'v0.2.0');
+      git(dir, 'tag', '-a', 'v0.2.0', '-m', 'v0.2.0 again');
+      expect(pushedAtHead(dir), 'local tag object differs').toBe('no');
+
+      // HEAD off the tag.
+      git(dir, 'tag', '-d', 'v0.2.0');
+      git(dir, 'fetch', '-q', 'origin', 'tag', 'v0.2.0');
+      expect(pushedAtHead(dir), 'restored').toBe('yes');
+      git(dir, 'commit', '-q', '--allow-empty', '-m', 'after the tag');
+      expect(pushedAtHead(dir), 'HEAD moved').toBe('no');
+    },
+    BASH_TIMEOUT_MS,
+  );
+});
