@@ -274,11 +274,13 @@ BIN=node_modules/.bin
 # "Tighten GitHub token validation"); this script used to fall back to
 # `gh auth token`, and aws-mcp v2.7.6 died at its registry step on exactly
 # that, after npm and the GitHub release had shipped.
+#
+# The whole value has to be token-shaped, not just its prefix: a `ghp_*` glob
+# also passed a bare "ghp_" and a token carrying the trailing CR of a CRLF
+# ~/.bash_profile line, and either got through pre-flight only to fail at
+# login, after npm and the GitHub release had shipped.
 registry_token_accepted() {
-  case "$1" in
-    ghp_*) return 0 ;;
-    *) return 1 ;;
-  esac
+  [[ "$1" =~ ^ghp_[A-Za-z0-9]+$ ]]
 }
 
 # ---- Resolve version ----
@@ -365,6 +367,9 @@ resolve_registry_auth() {
   if ! registry_token_accepted "$MCP_REGISTRY_LOGIN_TOKEN"; then
     local kind="an unrecognized"
     # Only a short lowercase prefix is ever printed -- never the token itself.
+    if [[ "$MCP_REGISTRY_LOGIN_TOKEN" == ghp_* ]]; then
+      fail "MCP_REGISTRY_TOKEN starts with ghp_ but is not a whole classic PAT: only letters and digits may follow ghp_ (look for a trailing CR from a CRLF line in the file that exports it, stray whitespace or quotes, or a truncated value). ${routes}"
+    fi
     [[ "$MCP_REGISTRY_LOGIN_TOKEN" =~ ^([a-z]{2,4}|github_pat)_ ]] && kind="a ${BASH_REMATCH[1]}_"
     fail "MCP_REGISTRY_TOKEN is ${kind} token, not a classic PAT (ghp_). ${routes}"
   fi

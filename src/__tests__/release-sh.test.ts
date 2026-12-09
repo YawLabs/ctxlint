@@ -66,7 +66,7 @@ describe('release.sh MCP Registry calls', () => {
     expect(releaseSh.indexOf('registry_token_accepted() {')).toBeLessThan(preflightCall);
     expect(preflightCall, 'resolved after step 1').toBeLessThan(releaseSh.indexOf('step 1 "Lint'));
     expect(releaseSh).toMatch(/if ! registry_token_accepted "\$MCP_REGISTRY_LOGIN_TOKEN"; then/);
-    expect(releaseSh).toMatch(/^ {4}ghp_\*\) return 0 ;;$/m);
+    expect(releaseSh).toContain('  [[ "$1" =~ ^ghp_[A-Za-z0-9]+$ ]]\n');
     // Re-resolved at step 8, before its first login (re-read at each step boundary).
     const step8 = releaseSh.indexOf('step 8 "Publish to MCP Registry"');
     const recheck = releaseSh.indexOf('\n  resolve_registry_auth\n', step8);
@@ -181,6 +181,40 @@ function runHelpers(cwd: string, script: string): string {
     encoding: 'utf8',
   });
 }
+
+describe.skipIf(!BASH)('release.sh registry_token_accepted', () => {
+  const fn = between('registry_token_accepted() {', '\n}\n') + '\n}\n';
+  /**
+   * Whether the function accepts `token`. Handed over in the environment, as
+   * release.sh gets it: Git Bash's runtime strips a trailing CR from argv
+   * when a native process spawns it, so an argument would hide that case.
+   */
+  const accepted = (token: string) =>
+    execFileSync(
+      BASH as string,
+      ['-c', `${fn}if registry_token_accepted "$TOK"; then echo yes; else echo no; fi`],
+      { encoding: 'utf8', env: { ...process.env, TOK: token } },
+    ).trim() === 'yes';
+
+  // A `ghp_*` glob accepted a bare "ghp_" and a token with the trailing CR of
+  // a CRLF ~/.bash_profile line: both pass pre-flight, then fail at login
+  // after npm and the GitHub release have shipped.
+  it(
+    'accepts a whole classic PAT and nothing else',
+    () => {
+      const real = 'ghp_' + 'aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5';
+      expect(accepted(real)).toBe(true);
+      expect(accepted('ghp_')).toBe(false);
+      expect(accepted(`${real}\r`)).toBe(false);
+      expect(accepted(`${real}\n`)).toBe(false);
+      expect(accepted(` ${real}`)).toBe(false);
+      expect(accepted('gho_' + real.slice(4))).toBe(false);
+      expect(accepted('github_pat_' + real.slice(4))).toBe(false);
+      expect(accepted('')).toBe(false);
+    },
+    BASH_TIMEOUT_MS,
+  );
+});
 
 describe('release.sh pre-flight', () => {
   it('requires main, fetches, and refuses a branch behind origin/main', () => {
