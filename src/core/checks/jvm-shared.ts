@@ -23,8 +23,23 @@ export function readUtf8BuildFile(file: string): string {
  * carry no marker (`<module>` and `{module}` are rejected separately), so they
  * look like real names: ktor writes `:module-name:jvmTest` fifteen times,
  * duckduckgo `:my-feature-impl:testDebugUnitTest`, Maven docs
- * `-pl com.example:my-module`. Tested against one name (a Gradle path segment,
- * a Maven artifactId or path), never a whole command.
+ * `-pl com.example:my-module` and the quickstart archetype `my-app`. Tested
+ * against one name (a Gradle path segment, a Maven artifactId or path), never
+ * a whole command.
+ *
+ * A `my-` / `example-` / `sample-` prefix alone is NOT a placeholder: real
+ * builds have `sample-service`, `example-android`, `my-api` modules. Only
+ * such a prefix on a generic noun (`my-module`, `example-project`,
+ * `my-feature-impl`) is; `your-` / `some-` name nothing real.
  */
-export const PLACEHOLDER_NAME =
-  /^(?:module|project|subproject|submodule|component|feature)(?:[-_]?(?:name|path|id))?$|^(?:my|your|some|example|sample)[-_]|^(?:foo|bar|baz|xxx|name)$/i;
+const PLACEHOLDER_NOUN = '(?:module|project|subproject|submodule|component|feature)';
+export const PLACEHOLDER_NAME = new RegExp(
+  [
+    `^${PLACEHOLDER_NOUN}(?:[-_]?(?:name|path|id))?$`,
+    `^(?:my|example|sample)[-_]${PLACEHOLDER_NOUN}(?:[-_][a-z0-9]+)*$`,
+    '^my[-_](?:app|application|service|lib|library|plugin)$',
+    '^(?:your|some)[-_]',
+    '^(?:foo|bar|baz|xxx|name)$',
+  ].join('|'),
+  'i',
+);

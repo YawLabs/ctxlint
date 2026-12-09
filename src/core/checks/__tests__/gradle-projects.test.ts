@@ -107,6 +107,13 @@ project(':storage:api').name = 'storage-api'`;
     expect(paths(`this.include 'x'\nsettings.include('y')`)).toEqual([':x', ':y']);
   });
 
+  // `name == 'x'` inside the block compares, it does not rename the build.
+  it('treats a name comparison in an included-build block as a read', () => {
+    expect([
+      ...(parseSettings(`includeBuild('x') { println(name == 'y') }`)?.builds ?? []),
+    ]).toEqual(['x']);
+  });
+
   it('reads a setName override on an included build', () => {
     expect([...(parseSettings(`includeBuild('x') { setName('y') }`)?.builds ?? [])]).toEqual([
       'x',
@@ -331,6 +338,18 @@ describe('gradleProjectRefs', () => {
   it('stops at a comment or a control operator', () => {
     expect(gradleProjectRefs('./gradlew :a:test   # runs :b:test too')).toHaveLength(1);
     expect(gradleProjectRefs('./gradlew :a:test && ./gradlew :b:test')).toHaveLength(1);
+  });
+
+  // A boolean task option takes no value, so the task path after it is a task.
+  it('does not let a boolean task option swallow the next task path', () => {
+    const ref = { token: ':a:test', segments: ['a'], absolute: true };
+    expect(gradleProjectRefs('./gradlew --rerun :a:test')).toEqual([ref]);
+    expect(gradleProjectRefs('./gradlew --fail-fast :a:test')).toEqual([ref]);
+    expect(gradleProjectRefs('./gradlew tasks --all :a:test')).toEqual([ref]);
+    // An unknown option's value never starts with `:`; an absolute task path does.
+    expect(gradleProjectRefs('./gradlew --some-task-flag :a:test')).toEqual([ref]);
+    // ...while a non-path word after it is still read as the option's value.
+    expect(gradleProjectRefs('./gradlew test --tests com.x:Foo :a:test')).toEqual([ref]);
   });
 });
 

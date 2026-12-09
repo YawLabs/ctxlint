@@ -1348,3 +1348,110 @@ describe('checkCommands', () => {
     expect(issues.filter((i) => i.ruleId === 'commands/npx-not-in-deps')).toEqual([]);
   });
 });
+
+describe('checkCommands — command heads end at whitespace', () => {
+  // `\b` matches before `-`, so `tsc-alias` was read as `tsc` and `npx-cli`
+  // as `npx`.
+  it('does not read tsc-alias as tsc', async () => {
+    seed({ 'CLAUDE.md': '# Commands\n\n```bash\ntsc-alias -p tsconfig.json\n```\n' }, {});
+    const issues = await checkCommands(parseContextFile(discoveredIn('CLAUDE.md')), tmpRoot);
+    expect(issues.filter((i) => i.ruleId === 'commands/tool-not-found')).toEqual([]);
+  });
+
+  it('still checks a bare tsc', async () => {
+    seed({ 'CLAUDE.md': '# Commands\n\n```bash\ntsc --noEmit\n```\n' }, {});
+    const issues = await checkCommands(parseContextFile(discoveredIn('CLAUDE.md')), tmpRoot);
+    expect(issues.filter((i) => i.ruleId === 'commands/tool-not-found')).toHaveLength(1);
+  });
+
+  it('does not read npx-cli as an npx invocation', async () => {
+    seed({ 'CLAUDE.md': '# Commands\n\n```bash\nnpx-cli some-tool\n```\n' }, {});
+    const issues = await checkCommands(parseContextFile(discoveredIn('CLAUDE.md')), tmpRoot);
+    expect(issues.filter((i) => i.ruleId === 'commands/npx-not-in-deps')).toEqual([]);
+  });
+
+  it('does not report package.json missing for tsc-alias / npx-cli alone', async () => {
+    seed({ 'CLAUDE.md': '# Commands\n\n```bash\ntsc-alias\nnpx-cli x\n```\n' }, null);
+    const issues = await checkCommands(parseContextFile(discoveredIn('CLAUDE.md')), tmpRoot);
+    expect(issues.filter((i) => i.ruleId === 'commands/package-json-missing')).toEqual([]);
+  });
+});
+
+describe('checkCommands — settings and manifest scope', () => {
+  // Claude Code skips a settings file it cannot parse, so a deny in it is not
+  // in force and must not suppress the finding (tier-tokens and hook-coverage
+  // drop such a file the same way).
+  it('ignores the denies of a settings.json with a parse error', async () => {
+    seed(
+      {
+        'CLAUDE.md': '# Commands\n\n```bash\nnpx netlify deploy\n```\n',
+        '.claude/settings.json':
+          '{ "permissions": { "deny": ["Bash(npx netlify deploy:*)"] } "broken": true }',
+      },
+      { dependencies: {}, devDependencies: {} },
+    );
+    const issues = await checkCommands(parseContextFile(discoveredIn('CLAUDE.md')), tmpRoot);
+    expect(issues.find((i) => i.ruleId === 'commands/npx-not-in-deps')).toBeDefined();
+  });
+
+  it('still honours a settings.json with a trailing comma', async () => {
+    seed(
+      {
+        'CLAUDE.md': '# Commands\n\n```bash\nnpx netlify deploy\n```\n',
+        '.claude/settings.json': '{ "permissions": { "deny": ["Bash(npx netlify deploy:*)",] } }',
+      },
+      { dependencies: {}, devDependencies: {} },
+    );
+    const issues = await checkCommands(parseContextFile(discoveredIn('CLAUDE.md')), tmpRoot);
+    expect(issues.find((i) => i.ruleId === 'commands/npx-not-in-deps')).toBeUndefined();
+  });
+
+  // The lookup walks from the context file up to the project root, so the
+  // suggestion must not send a nested package's author to the root only.
+  it('words the package-json-missing suggestion as the nearest-manifest lookup', async () => {
+    seed({ 'packages/web/CLAUDE.md': '# Commands\n\n```bash\nvitest run\n```\n' }, null);
+    const issues = await checkCommands(
+      parseContextFile(discoveredIn('packages/web/CLAUDE.md')),
+      tmpRoot,
+    );
+    const info = issues.find((i) => i.ruleId === 'commands/package-json-missing');
+    expect(info?.suggestion).toContain("in this file's directory or one above it");
+    expect(info?.suggestion).not.toContain('at the project root');
+  });
+});
+
+describe('checkCommands — .mvn/maven.config location', () => {
+  const pom = (inner: string) => `<?xml version="1.0"?>\n<project>\n${inner}\n</project>`;
+  const RULE = 'commands/maven-module-not-found';
+  const lintIn = async (files: Record<string, string>, contextFile: string) => {
+    seed(files, null);
+    const parsed = parseContextFile(discoveredIn(contextFile));
+    return (await checkCommands(parsed, tmpRoot)).filter((i) => i.ruleId === RULE);
+  };
+  const server = {
+    'server/pom.xml': pom(
+      '<artifactId>server</artifactId><modules><module>core</module></modules>',
+    ),
+    'server/core/pom.xml': pom('<artifactId>core</artifactId>'),
+    'server/AGENTS.md': '`mvn -pl missing test`\n',
+  };
+
+  // Maven run in server/ walks up to the nearest `.mvn` and reads its config,
+  // so a `-pl` there retargets the documented command.
+  it('honours a maven.config in the nearest .mvn above the base dir', async () => {
+    const found = await lintIn(
+      { ...server, '.mvn/maven.config': '-pl core\n' },
+      'server/AGENTS.md',
+    );
+    expect(found).toEqual([]);
+  });
+
+  // A nearer `.mvn` (without a config) shadows the outer one.
+  it('ignores an outer maven.config when a nearer .mvn exists', async () => {
+    const found = await lintIn(
+      { ...server, '.mvn/maven.config': '-pl core\n', 'server/.mvn/jvm.config': '-Xmx1g\n' },
+      'server/AGENTS.md',
+    );
+    expect(found).toHaveLength(1);
+  });
+});

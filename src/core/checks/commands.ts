@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { parse as parseJsonc } from 'jsonc-parser';
+import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import { fileExists, loadPackageJson, stripBom } from '../../utils/fs.js';
 import type { PackageJson } from '../../utils/fs.js';
 import { closestMatch } from './closest-match.js';
@@ -27,9 +27,9 @@ import {
   mavenBaseDirs,
   mavenSelectors,
   readMavenReactor,
-  realPath,
   selectorMatches,
 } from './maven-modules.js';
+import { realPath } from '../../utils/real-path.js';
 import type { ReactorProject } from './maven-modules.js';
 import {
   htmlCommentLineMask,
@@ -183,6 +183,9 @@ const NPM_SHORTHAND_PATTERN = new RegExp(
   ].join('|')})(?=\\s|$)`,
 );
 
+/** `npx` as the whole first word -- not `npx-cli` (`\b` matches before `-`). */
+const NPX_HEAD = /^npx(?=\s|$)/;
+
 /**
  * Extract the package name from an `npx` command. Walks past leading flags
  * (`-y`, `--yes`, `--silent`, ...) and honors `-p` / `--package` overrides.
@@ -193,7 +196,7 @@ const NPM_SHORTHAND_PATTERN = new RegExp(
  * captured, then `startsWith('-')` short-circuited).
  */
 function extractNpxPackage(cmd: string): string | null {
-  if (!/^npx\b/.test(cmd)) return null;
+  if (!NPX_HEAD.test(cmd)) return null;
   const tokens = cmd.split(/\s+/).slice(1);
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
@@ -219,7 +222,9 @@ function extractNpxPackage(cmd: string): string | null {
 // any reference WOULD have been checked and emit a single info diagnostic
 // (asymmetric otherwise with the make-target branch, which has its own
 // no-makefile error).
-const PKG_DEPENDENT_TOOL_PATTERN = /^(vitest|jest|mocha|eslint|prettier|tsc)\b/;
+// The name must end at whitespace, not at `\b`: `\b` also matches before a
+// `-`, so `tsc-alias` read as `tsc` and `eslint-doc-generator` as `eslint`.
+const PKG_DEPENDENT_TOOL_PATTERN = /^(vitest|jest|mocha|eslint|prettier|tsc)(?=\s|$)/;
 
 // Bin names whose npm package is named differently, consulted by
 // resolvesAsBin. Without it `tsc` is looked up verbatim in deps and any
@@ -243,7 +248,7 @@ function wouldNeedPackageJson(cmd: string): boolean {
   const scriptMatch = cmd.match(NPM_SCRIPT_PATTERN);
   if (scriptMatch) return scriptNameFromMatch(scriptMatch) !== null;
   return (
-    NPM_SHORTHAND_PATTERN.test(cmd) || /^npx\b/.test(cmd) || PKG_DEPENDENT_TOOL_PATTERN.test(cmd)
+    NPM_SHORTHAND_PATTERN.test(cmd) || NPX_HEAD.test(cmd) || PKG_DEPENDENT_TOOL_PATTERN.test(cmd)
   );
 }
 
@@ -364,8 +369,13 @@ function loadDeniedCommandPrefixes(projectRoot: string): string[] {
     } catch {
       continue; // missing file is expected
     }
-    const data = parseJsonc(content, [], { allowTrailingComma: true }) as
+    // A file with any parse error is dropped whole, as tier-tokens and
+    // hook-coverage drop it (and warn): Claude Code skips a settings file it
+    // cannot parse, so its denies are not in force and must not suppress.
+    const errors: ParseError[] = [];
+    const data = parseJsonc(content, errors, { allowTrailingComma: true }) as
       { permissions?: { deny?: unknown } } | undefined;
+    if (errors.length > 0) continue;
     const deny = data?.permissions?.deny;
     if (!Array.isArray(deny)) continue;
     for (const entry of deny) {
@@ -660,7 +670,7 @@ export async function checkCommands(
         line: skipped.line,
         message: 'package.json missing or unparseable — command checks skipped',
         suggestion:
-          'Add a parseable package.json at the project root so script, npx, and tool references can be validated.',
+          "Add a parseable package.json in this file's directory or one above it (up to the project root) so script, npx, and tool references can be validated.",
       });
     }
   }
@@ -789,7 +799,7 @@ export async function checkCommands(
 
     // npx package references. Denied/prohibited commands were already skipped
     // by the shared gate above the dispatch.
-    if (/^npx\b/.test(cmd)) {
+    if (NPX_HEAD.test(cmd)) {
       const spec = pkgJson ? extractNpxPackage(cmd) : null;
       if (!spec || resolvesAsBin(spec, scope)) continue;
       issues.push({
@@ -1057,8 +1067,10 @@ function checkMavenModules(
   for (const dir of mavenBaseDirs(file.filePath, projectRoot)) {
     if (!fs.existsSync(path.join(dir, 'pom.xml'))) continue;
     // `.mvn/maven.config` is prepended to every invocation; a `-f` or `-pl`
-    // there changes what the documented command resolves against.
-    if (mavenConfigRetargets(dir)) return [];
+    // there changes what the documented command resolves against. Maven reads
+    // it from the multi-module project directory -- the nearest directory at
+    // or above the one it runs in that has a `.mvn` -- not from `dir` itself.
+    if (mavenConfigRetargets(mavenProjectDir(dir))) return [];
     if (!cache.maven.has(dir)) cache.maven.set(dir, readMavenReactor(dir));
     const reactor = cache.maven.get(dir);
     // A POM whose reactor cannot be enumerated might contain the module.
@@ -1131,6 +1143,25 @@ function cdEarlierInFence(lines: string[], fenceAt: FenceIndex, line: number): b
 function outside(projectRoot: string, base: string, selector: string): boolean {
   const rel = path.relative(path.resolve(projectRoot), path.resolve(base, selector));
   return rel.startsWith('..') || path.isAbsolute(rel);
+}
+
+/**
+ * The directory whose `.mvn/` Maven reads when started in `dir`: the nearest
+ * one at or above `dir` holding a `.mvn` directory (the launcher's
+ * `maven.multiModuleProjectDirectory` search), else `dir` itself. The search
+ * is not capped at the project root, since Maven's is not.
+ */
+function mavenProjectDir(dir: string): string {
+  for (let d = path.resolve(dir); ;) {
+    try {
+      if (fs.statSync(path.join(d, '.mvn')).isDirectory()) return d;
+    } catch {
+      // no .mvn here: keep walking up
+    }
+    const parent = path.dirname(d);
+    if (parent === d) return dir;
+    d = parent;
+  }
 }
 
 function mavenConfigRetargets(dir: string): boolean {

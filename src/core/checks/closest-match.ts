@@ -10,7 +10,7 @@ export interface ClosestMatch {
 /**
  * The candidate with the smallest Levenshtein distance to `target` (the first
  * one wins a tie), or null when there is none within `maxDistance`. Shared by
- * the "Did you mean" pickers in commands.ts and paths.ts.
+ * the "Did you mean" pickers in commands.ts, paths.ts and cli-subcommands.ts.
  *
  * |len(a) - len(b)| is a lower bound on the distance, so a candidate whose
  * length differs by at least the current best (or by more than the cap) is

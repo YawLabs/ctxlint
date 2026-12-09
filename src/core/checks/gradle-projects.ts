@@ -555,7 +555,9 @@ function includeBuildNameOverride(tokens: Token[], argsStart: number): string | 
     const t = tokens[j];
     if (t.kind !== 'ident' || (t.text !== 'name' && t.text !== 'setName')) continue;
     let value: string | null;
-    if (t.text === 'name' && tokens[j + 1]?.text === '=' && tokens[j + 2]?.text !== '=') {
+    // `name == 'x'` is a comparison, but the tokenizer joins `==` into one
+    // token, so it already fails the `=` test.
+    if (t.text === 'name' && tokens[j + 1]?.text === '=') {
       value = literalValue(tokens, j + 2);
     } else if (t.text === 'setName') {
       value = literalArguments(tokens, j + 1, 1)?.[0] ?? null;
@@ -933,9 +935,18 @@ const GRADLE_RETARGET_OPTIONS = new Set([
   '--init-script',
 ]);
 
-/** Built-in boolean long options; everything else long-form is a task option that may take a value. */
+/**
+ * Built-in boolean long options; everything else long-form is a task option
+ * that may take a value. Includes the common boolean TASK options (`--rerun`,
+ * built into every task since Gradle 7.6; Test's `--fail-fast`; the `tasks` /
+ * `projects` reports' `--all`), so they do not swallow the task path after them.
+ */
 const BOOLEAN_LONG_OPTIONS = new Set([
   '--rerun-tasks',
+  '--rerun',
+  '--fail-fast',
+  '--no-fail-fast',
+  '--all',
   '--profile',
   '--continue',
   '--no-continue',
@@ -1045,9 +1056,12 @@ export function gradleProjectRefs(cmd: string): GradleProjectRef[] | null {
       }
       // An unknown long option is a task option (`--tests Foo`, `--dependency
       // g:a`). Its value may be a separate token, and may contain a colon, so
-      // skip the next word unless it is itself an option.
+      // skip the next word unless it is itself an option or an absolute task
+      // path: a task-option value practically never starts with `:`, but an
+      // absolute task path always does (`--some-flag :app:test`).
       if (tok.startsWith('--') && !BOOLEAN_LONG_OPTIONS.has(tok)) {
-        if (tokens[i + 1] && !tokens[i + 1].startsWith('-')) i++;
+        const next = tokens[i + 1];
+        if (next && !next.startsWith('-') && !next.startsWith(':')) i++;
       }
       continue;
     }

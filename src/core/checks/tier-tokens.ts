@@ -12,6 +12,7 @@ import {
   stripInlineHtmlComments,
 } from '../../utils/markdown.js';
 import { redactSecrets } from './content-secrets.js';
+import { hookShellWords } from './shell-words.js';
 import { DEFAULT_TOKEN_THRESHOLDS, type TokenThresholds } from './tokens.js';
 import type { ParsedContextFile, LintIssue, Section } from '../types.js';
 
@@ -69,6 +70,9 @@ const RULES_DIRS: ReadonlyArray<{ dir: string; tool: string }> = [
   { dir: '.amazonq/rules/', tool: 'Amazon Q' },
   { dir: '.aiassistant/rules/', tool: 'JetBrains AI Assistant' },
 ];
+
+/** A folder-style Cursor rule: `.cursor/rules/<name>/RULE.md`, at any depth. */
+const CURSOR_FOLDER_RULE = /(?:^|\/)\.cursor\/rules\/(?:[^/]+\/)+RULE\.md$/;
 
 const TOP_SECTIONS_TO_REPORT = 3;
 
@@ -139,8 +143,11 @@ function classifyAlwaysLoaded(file: ParsedContextFile): AlwaysLoadedClass | null
   // the folder-style RULE.md alike): true attaches the rule to every request
   // whatever its globs, false never does.
   const alwaysApply = frontmatterScalar(file.content, 'alwaysApply')?.toLowerCase();
-  // `.mdc` rules are path-scoped (or manual) unless `alwaysApply: true`.
-  if (rel.endsWith('.mdc')) {
+  // `.mdc` rules and folder-style `.cursor/rules/<name>/RULE.md` rules share
+  // one frontmatter format, and in it a rule without `alwaysApply: true` is
+  // glob-attached, agent-requested (description only) or manual -- never
+  // every request. So both are on-demand unless `alwaysApply: true`.
+  if (rel.endsWith('.mdc') || CURSOR_FOLDER_RULE.test(rel)) {
     if (alwaysApply !== 'true') return null;
     return { tool: 'Cursor', rootLevel: rel.startsWith('.cursor/rules/') };
   }
@@ -165,12 +172,17 @@ function classifyAlwaysLoaded(file: ParsedContextFile): AlwaysLoadedClass | null
     return { tool, rootLevel };
   }
 
+  // Suffix entries first: `.junie/AGENTS.md` also has the bare basename
+  // `AGENTS.md`, and the more specific entry names the tool that loads it.
+  for (const { name, tool } of ALWAYS_LOADED_NAMES) {
+    if (!name.includes('/')) continue;
+    // Suffix match -- the file's parent dir must match the required parent.
+    if (rel === name || rel.endsWith('/' + name)) return { tool, rootLevel: rel === name };
+  }
   const basename = rel.split('/').pop() ?? '';
   for (const { name, tool } of ALWAYS_LOADED_NAMES) {
-    if (name.includes('/')) {
-      // Suffix match -- the file's parent dir must match the required parent.
-      if (rel === name || rel.endsWith('/' + name)) return { tool, rootLevel: rel === name };
-    } else if (basename === name) {
+    if (name.includes('/')) continue;
+    if (basename === name) {
       // Claude Code also reads the project memory from ./.claude/CLAUDE.md.
       const rootLevel = rel === name || (name === 'CLAUDE.md' && rel === '.claude/CLAUDE.md');
       return { tool, rootLevel };
@@ -715,11 +727,12 @@ function loadSettingsSources(projectRoot: string, includeGlobal: boolean): Setti
       // Missing file is expected — not every repo has .claude/settings.json.
       continue;
     }
-    // Parse with the same leniency hook-coverage uses (jsonc, trailing commas
-    // allowed) so the two settings consumers never disagree about whether the
-    // same file is readable. Genuinely malformed settings silently skipped
-    // would mean tier-tokens reports "no hook enforcement" even when there is
-    // one — surface the parse failure on stderr so it's fixable.
+    // Parse the way every settings consumer does (hook-coverage, and the
+    // commands check's deny-prefix read): jsonc with trailing commas allowed,
+    // and a file with ANY parse error dropped whole. Claude Code does not
+    // apply a settings file it cannot parse, so a partial read would credit
+    // denies and hooks that never run. Dropping it silently would hide why a
+    // finding fires, so surface the parse failure on stderr to make it fixable.
     const errors: ParseError[] = [];
     const data = parseJsonc(content, errors, { allowTrailingComma: true }) as Settings | undefined;
     if (errors.length > 0) {
@@ -769,8 +782,12 @@ function isWithin(child: string, parent: string): boolean {
 function hookScriptPaths(command: string, projectRoot: string): string[] {
   const out: string[] = [];
   const configDir = claudeConfigDir();
-  for (const raw of command.split(/\s+/)) {
-    let tok = raw.replace(/["']/g, '');
+  // Shell-style words (quotes removed, operators split off), the splitter
+  // hook-coverage uses: `"$CLAUDE_PROJECT_DIR/.claude/hooks/my guard.sh"` is
+  // one word, and `guard.sh;` / `guard.sh&&` still end in `.sh`.
+  for (const word of hookShellWords(command)) {
+    if (word.redirectTarget) continue;
+    let tok = word.text;
     if (!SCRIPT_EXTENSION.test(tok)) continue;
     tok = tok.replace(/^\$\{?CLAUDE_PROJECT_DIR\}?/, projectRoot);
     const home = /^(?:~|\$\{?HOME\}?)\//.exec(tok);

@@ -135,6 +135,15 @@ describe('isAlwaysLoaded', () => {
     expect(isAlwaysLoaded(makeFile({ relativePath: 'guidelines.md' }))).toBe(false);
   });
 
+  it('treats a folder-style Cursor RULE.md like an .mdc rule: on-demand unless alwaysApply', () => {
+    const rel = '.cursor/rules/style/RULE.md';
+    const plain = '---\ndescription: house style\n---\n\nbody';
+    const always = '---\nalwaysApply: true\n---\n\nbody';
+    expect(isAlwaysLoaded(makeFile({ relativePath: rel, content: plain }))).toBe(false);
+    expect(isAlwaysLoaded(makeFile({ relativePath: rel, content: 'body' }))).toBe(false);
+    expect(isAlwaysLoaded(makeFile({ relativePath: rel, content: always }))).toBe(true);
+  });
+
   it('matches .goose/instructions.md but not docs/api/instructions.md', () => {
     expect(isAlwaysLoaded(makeFile({ relativePath: '.goose/instructions.md' }))).toBe(true);
     expect(isAlwaysLoaded(makeFile({ relativePath: 'docs/api/instructions.md' }))).toBe(false);
@@ -875,6 +884,45 @@ describe('checkTierTokens — hard-enforcement-missing: what the span is and wha
     expect(await hardFor('# CLAUDE.md\n\nNEVER run `npm login` locally.\n')).toBeDefined();
   });
 
+  // Shell-style words: a quoted path with a space is one word, and an
+  // operator glued to the path (`guard.sh;`) is not part of its name.
+  it('credits a hook script named by a quoted path or followed by an operator', async () => {
+    const hooks = path.join(tmpDir, '.claude', 'hooks');
+    fs.mkdirSync(hooks, { recursive: true });
+    const guard = '#!/bin/sh\ncase "$CMD" in\n  *"npm login"*) exit 2 ;;\nesac\n';
+    fs.writeFileSync(path.join(hooks, 'npm guard.sh'), guard);
+    fs.writeFileSync(path.join(hooks, 'guard.sh'), guard);
+    for (const command of [
+      'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/npm guard.sh"',
+      'bash .claude/hooks/guard.sh; echo done',
+      'bash .claude/hooks/guard.sh&&true',
+    ]) {
+      resetSettingsCache();
+      writeSettings({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ command }] }] } });
+      expect(
+        await hardFor('# CLAUDE.md\n\nNEVER run `npm login` locally.\n'),
+        command,
+      ).toBeUndefined();
+    }
+  });
+
+  // Claude Code skips a settings file it cannot parse, so nothing in it counts.
+  it('does not credit a deny from a settings file with a parse error', async () => {
+    const dotClaude = path.join(tmpDir, '.claude');
+    fs.mkdirSync(dotClaude, { recursive: true });
+    fs.writeFileSync(
+      path.join(dotClaude, 'settings.json'),
+      '{ "permissions": { "deny": ["Bash(npm login:*)"] } "oops": 1 }',
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(await hardFor('# CLAUDE.md\n\nNEVER run `npm login` locally.\n')).toBeDefined();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not parse'));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   // `bash` here is the interpreter that runs the hook, not a command it blocks.
   it('does not credit the interpreter that launches a hook script', async () => {
     writeSettings({
@@ -1136,6 +1184,18 @@ describe('checkAggregateTierTokens', () => {
       }),
     ]);
     expect(issue).toBeNull();
+  });
+
+  // `.junie/AGENTS.md` also has the basename AGENTS.md, but Junie loads it,
+  // not Codex, and it is Junie's root-level file.
+  it('attributes .junie/AGENTS.md to Junie, not Codex', () => {
+    const issue = checkAggregateTierTokens([
+      makeFile({ relativePath: '.junie/guidelines.md', totalTokens: 3000 }),
+      makeFile({ relativePath: '.junie/AGENTS.md', totalTokens: 2500 }),
+    ]);
+    expect(issue).not.toBeNull();
+    expect(issue!.message).toContain('Junie');
+    expect(issue!.detail).toContain('.junie/AGENTS.md');
   });
 
   it('reports the heaviest tool when several exceed the threshold', () => {
