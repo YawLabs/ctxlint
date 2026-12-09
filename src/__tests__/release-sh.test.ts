@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
@@ -210,10 +210,10 @@ describe.skipIf(!BASH)('release.sh registry login', () => {
     .find((line) => line.includes('mcp_bounded "$MP" login github'));
   const login = (loginLine ?? '').replace(/>\/dev\/null.*$/, '').trim();
 
-  it.each([
-    ['without timeout(1)', ''],
-    ['through timeout(1)', 'timeout'],
-  ])(
+  // timeout(1) is coreutils: stock macOS has none, so that case runs only
+  // where bash can find it.
+  const hasTimeout = !!BASH && spawnSync(BASH, ['-c', 'command -v timeout']).status === 0;
+  it.each([['without timeout(1)', ''], ...(hasTimeout ? [['through timeout(1)', 'timeout']] : [])])(
     'hands the token to mcp-publisher in its environment, %s',
     (_label, timeoutBin) => {
       expect(login).toMatch(/^MCP_GITHUB_TOKEN=/);
