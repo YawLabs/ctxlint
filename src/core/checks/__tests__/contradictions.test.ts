@@ -346,6 +346,71 @@ describe('checkContradictions', () => {
       expect(checkContradictions(files)).toHaveLength(1);
     });
 
+    it('does not cluster sibling packages that each disagree with the root', () => {
+      // packages/a and packages/b never apply to the same code, so they are
+      // two root-vs-package disagreements, not one three-file conflict.
+      const files = [
+        makeFile('CLAUDE.md', 'Use Jest for testing.'),
+        makeFile('packages/a/CLAUDE.md', 'Use Vitest for testing.'),
+        makeFile('packages/b/CLAUDE.md', 'Use Mocha for testing.'),
+      ];
+      expect(checkContradictions(files).map((i) => i.message)).toEqual([
+        'testing framework conflict: "Jest" in CLAUDE.md vs "Vitest" in packages/a/CLAUDE.md',
+        'testing framework conflict: "Jest" in CLAUDE.md vs "Mocha" in packages/b/CLAUDE.md',
+      ]);
+    });
+
+    it('clusters only the files on one scope chain', () => {
+      const files = [
+        makeFile('CLAUDE.md', 'Use Jest for testing.'),
+        makeFile('packages/a/CLAUDE.md', 'Use Vitest for testing.'),
+        makeFile('packages/a/web/CLAUDE.md', 'Use Mocha for testing.'),
+        makeFile('packages/b/CLAUDE.md', 'Use Vitest for testing.'),
+      ];
+      expect(checkContradictions(files).map((i) => i.message)).toEqual([
+        'testing framework conflict across 3 files: "Jest" in CLAUDE.md, "Vitest" in packages/a/CLAUDE.md, "Mocha" in packages/a/web/CLAUDE.md',
+        'testing framework conflict: "Jest" in CLAUDE.md vs "Vitest" in packages/b/CLAUDE.md',
+      ]);
+    });
+
+    it('does not repeat a pair that another chain already reports inside a cluster', () => {
+      // packages/a lists both options, so its chain's conflict is just root vs
+      // packages -- which packages/b's chain already names in its cluster.
+      const files = [
+        makeFile('CLAUDE.md', 'Use Vitest for testing.'),
+        makeFile('packages/CLAUDE.md', 'Use Jest for testing.'),
+        makeFile('packages/a/CLAUDE.md', 'Use Vitest. Use Jest.'),
+        makeFile('packages/b/CLAUDE.md', 'Use Mocha for testing.'),
+      ];
+      expect(checkContradictions(files).map((i) => i.message)).toEqual([
+        'testing framework conflict across 3 files: "Vitest" in CLAUDE.md, "Jest" in packages/CLAUDE.md, "Mocha" in packages/b/CLAUDE.md',
+      ]);
+    });
+
+    it('reports a pair two sibling chains share once', () => {
+      const files = [
+        makeFile('CLAUDE.md', 'Use Jest for testing.'),
+        makeFile('packages/CLAUDE.md', 'Use Vitest for testing.'),
+        makeFile('packages/a/CLAUDE.md', 'Use Jest. Use Vitest.'),
+        makeFile('packages/b/CLAUDE.md', 'Use Jest. Use Vitest.'),
+      ];
+      expect(checkContradictions(files).map((i) => i.message)).toEqual([
+        'testing framework conflict: "Jest" in CLAUDE.md vs "Vitest" in packages/CLAUDE.md',
+      ]);
+    });
+
+    it('keeps one cluster per leaf when each sibling adds its own disagreement', () => {
+      // Each leaf disagrees with a different set of files, so neither cluster
+      // contains the other; merging them would name a and b as conflicting.
+      const files = [
+        makeFile('CLAUDE.md', 'Use Jest for testing.'),
+        makeFile('packages/CLAUDE.md', 'Use Vitest for testing.'),
+        makeFile('packages/a/CLAUDE.md', 'Use Mocha for testing.'),
+        makeFile('packages/b/CLAUDE.md', 'Use pytest for testing.'),
+      ];
+      expect(checkContradictions(files)).toHaveLength(2);
+    });
+
     it('tool config dirs (.cursor/rules) count as project-root scope', () => {
       const files = [
         makeFile('packages/a/CLAUDE.md', 'Use Jest for testing.'),

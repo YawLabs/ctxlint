@@ -1,6 +1,11 @@
 import * as path from 'node:path';
 import { fileExists, isDirectory } from '../../utils/fs.js';
-import { classifyLines, inlineCodeSpans, maskCodeSpans } from '../../utils/markdown.js';
+import {
+  classifyLines,
+  inlineCodeSpans,
+  isFrontmatterFence,
+  maskCodeSpans,
+} from '../../utils/markdown.js';
 import type { LintIssue, SkillContext, SkillFile } from '../types.js';
 
 /**
@@ -65,7 +70,10 @@ function parseFrontmatter(content: string): Frontmatter {
   }
   let endLine = 0;
   for (let i = 1; i < lines.length; i++) {
-    if (lines[i].trim() === '---') {
+    // The shared closing-fence rule (isFrontmatterFence, also frontmatter.ts):
+    // column 0 only. An indented `   ---` -- a rule line inside a
+    // `description: |` block -- is scalar text, not the end of the block.
+    if (isFrontmatterFence(lines[i])) {
       endLine = i + 1;
       break;
     }
@@ -428,7 +436,24 @@ function isExampleLang(lang: string): boolean {
     'shell',
     'shellscript',
     'zsh',
+    'fish',
     'console',
+    // The Windows shells, for the same reason: `./run.ps1` in a powershell
+    // fence is an invocation example.
+    'powershell',
+    'pwsh',
+    'ps1',
+    'ps',
+    'cmd',
+    'bat',
+    'batch',
+    // Plain text and markdown fences hold sample output and sample docs (a
+    // templated SKILL.md, a transcript), whose paths are not this skill's.
+    'text',
+    'txt',
+    'plaintext',
+    'markdown',
+    'md',
   ].includes(lang);
 }
 

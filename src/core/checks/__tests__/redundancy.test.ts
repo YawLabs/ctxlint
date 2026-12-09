@@ -196,6 +196,30 @@ describe('checkRedundancy', () => {
     expect(issues.filter((i) => i.ruleId === 'redundancy/discoverable-dir')).toEqual([]);
   });
 
+  it('ignores tech mentions and directory lines inside code fences and HTML comments', async () => {
+    fs.mkdirSync(path.join(tmp, 'src'));
+    const parsed = project(
+      { react: '1' },
+      [
+        '```md',
+        'This is a React app.',
+        'Components are in src/',
+        '```',
+        '<!--',
+        'We use React here.',
+        'Sources live in src/',
+        '-->',
+        'We use React.',
+        'Sources live in src/',
+      ].join('\n'),
+    );
+    const issues = await checkRedundancy(parsed, tmp);
+    expect(issues.map((i) => [i.ruleId, i.line])).toEqual([
+      ['redundancy/tech-mention', 9],
+      ['redundancy/discoverable-dir', 10],
+    ]);
+  });
+
   it('treats an in-root directory whose name starts with ".." as inside the project', async () => {
     fs.mkdirSync(path.join(tmp, '..cache'));
     const parsed = project({}, 'Build artifacts are stored in ..cache/');

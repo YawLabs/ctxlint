@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { realPath } from '../../utils/real-path.js';
 import { PLACEHOLDER_NAME, readUtf8BuildFile } from './jvm-shared.js';
 import { endsWithContinuation, shellWords, stripCommandPrefix } from './shell-words.js';
 
@@ -94,15 +95,6 @@ export function readMavenReactor(baseDir: string): ReactorProject[] | null {
     }
   }
   return projects;
-}
-
-/** The canonical path of an existing file or directory, or null when it does not exist. */
-export function realPath(p: string): string | null {
-  try {
-    return fs.realpathSync.native(p);
-  } catch {
-    return null;
-  }
 }
 
 interface PomModel {

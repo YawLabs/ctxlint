@@ -1,6 +1,6 @@
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isOutsideRelative } from '../../utils/fs.js';
+import { realPath } from '../../utils/real-path.js';
 import { isGitRepo, isShallowRepo, getFileLastCommit, getCommitActivity } from '../../utils/git.js';
 import type { ParsedContextFile, LintIssue } from '../types.js';
 
@@ -10,20 +10,45 @@ const INFO_DAYS = 14;
 /**
  * Turn a doc ref into the projectRoot-relative, forward-slash key the git
  * layer counts against, or null when it resolves outside the project root
- * (git cannot have logged it from here).
+ * (git cannot have logged it from here) or names no file.
  *
  * `./` and `../` refs are relative to the CONTEXT FILE's own directory
  * (mirrors paths.ts / redundancy.ts): `./src/x.ts` in packages/a/CLAUDE.md is
- * packages/a/src/x.ts, not the root's src/x.ts. Every other relative ref is
- * project-root-relative. Absolute refs pass through (the git layer
- * relativizes them). A trailing `/` (directory ref) is preserved.
+ * packages/a/src/x.ts, not the root's src/x.ts. So are Claude Code @-imports
+ * (`@./rules/x.md`, `@rules/x.md`), whose `@` is stripped first; the forms
+ * paths.ts also skips name no repo file (`@~/` home imports, `@scope/pkg`
+ * package mentions, `@/x` bundler aliases) and return null. Every other
+ * relative ref is project-root-relative. An absolute ref is relativized
+ * against the root, or against its real path when the root sits behind a
+ * symlink (macOS /var -> /private/var); outside both it is null like any other
+ * escaping ref. A trailing `/` (directory ref) is
+ * preserved.
+ *
+ * Refs are NOT resolved through symlinks: a file reached through a symlinked
+ * directory has no git history under the path the doc names, so it counts 0.
  */
 function toRootKey(ref: string, file: ParsedContextFile, projectRoot: string): string | null {
-  const normalized = ref.replace(/\\/g, '/');
-  if (path.isAbsolute(ref)) return ref;
+  let normalized = ref.replace(/\\/g, '/');
+  const isImport = normalized.startsWith('@');
+  if (isImport) {
+    normalized = normalized.slice(1);
+    if (normalized.startsWith('~/') || normalized.startsWith('/')) return null;
+    if (/^[\w.-]+\/[\w.-]+$/.test(normalized) && !/\.\w+$/.test(normalized)) return null;
+  }
   const trailingSlash = normalized.endsWith('/');
   let rel: string;
-  if (
+  if (!isImport && path.isAbsolute(normalized)) {
+    const abs = path.resolve(normalized);
+    rel = path.relative(projectRoot, abs);
+    if (isOutsideRelative(rel)) {
+      const realRoot = realPath(projectRoot);
+      if (!realRoot) return null;
+      rel = path.relative(realRoot, abs);
+      if (isOutsideRelative(rel)) return null;
+    }
+    rel = rel.replace(/\\/g, '/');
+  } else if (
+    isImport ||
     normalized === '.' ||
     normalized === '..' ||
     normalized.startsWith('./') ||
@@ -43,13 +68,7 @@ function toRootKey(ref: string, file: ParsedContextFile, projectRoot: string): s
   return trailingSlash ? `${rel}/` : rel;
 }
 
-function realPath(p: string): string | undefined {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return undefined;
-  }
-}
+const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin';
 
 /**
  * The projectRoot-relative, forward-slash path whose git history dates this
@@ -64,16 +83,21 @@ function realPath(p: string): string | undefined {
  * repo, not just inside its cwd; the caller falls back to the link's own path
  * when git has no history for the target (outside the repo, untracked). A
  * dangling link, or a target on another drive, keeps its own path.
+ *
+ * A regular file reached through a symlinked DIRECTORY (`docs -> shared/docs`)
+ * is the same case one level up: git has no history under the path the scan
+ * found it at, so it is dated by its real path too.
  */
 function historyPaths(file: ParsedContextFile, projectRoot: string): string[] {
   const own = path.relative(projectRoot, file.filePath).replace(/\\/g, '/');
-  if (!file.isSymlink) return [own];
   const realTarget = realPath(file.filePath);
   const realRoot = realPath(projectRoot);
   if (!realTarget || !realRoot) return [own];
   const rel = path.relative(realRoot, realTarget);
   if (rel === '' || path.isAbsolute(rel)) return [own];
-  return [rel.replace(/\\/g, '/'), own];
+  const real = rel.replace(/\\/g, '/');
+  const same = CASE_INSENSITIVE_FS ? real.toLowerCase() === own.toLowerCase() : real === own;
+  return same ? [own] : [real, own];
 }
 
 export async function checkStaleness(

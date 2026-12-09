@@ -212,6 +212,26 @@ describe('checkStaleness against real git', { timeout: 90000 }, () => {
     });
   });
 
+  it('dates a doc reached through a symlinked directory by its real path', async (ctx) => {
+    // pkg -> shared: git has no history under pkg/CLAUDE.md, so the doc used
+    // to be skipped silently however stale it was.
+    fs.mkdirSync(path.join(repo, 'shared'));
+    try {
+      fs.symlinkSync(
+        path.join(repo, 'shared'),
+        path.join(repo, 'pkg'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+    } catch {
+      return ctx.skip();
+    }
+    await commitAt(40, 'doc', { 'shared/CLAUDE.md': 'doc', 'src/x.ts': 'a' });
+    await commitAt(1, 'code', { 'src/x.ts': 'b' });
+    const issues = await checkStaleness(parsed(repo, 'pkg/CLAUDE.md', ['src/x.ts']), repo);
+    expect(issues).toHaveLength(1);
+    expect(issues[0].message).toMatch(/^Last updated 40 days ago\. src\/x\.ts has 1 commits since/);
+  });
+
   it('skips a shallow clone instead of judging truncated history', async () => {
     await commitAt(100, 'doc', { 'CLAUDE.md': 'doc', 'src/x.ts': 'a' });
     await commitAt(50, 'code 1', { 'src/x.ts': 'b' });

@@ -457,8 +457,8 @@ Detects context files that haven't been updated while their referenced code has 
 
 **Algorithm:**
 
-1. Get the context file's last commit from git history.
-2. For each path referenced in the file (`./` and `../` resolve against the context file's directory), count the commits to that path strictly after that commit (`<hash>..HEAD`, not an inclusive date range). This works when the project root is a subdirectory of the repository.
+1. Get the context file's last commit from git history. A symlinked context file, or one reached through a symlinked directory, is dated by its real path (falling back to its own path when git has no history there).
+2. For each path referenced in the file (`./` and `../` resolve against the context file's directory, as do `@`-imports such as `@./rules/x.md` and `@rules/x.md` once the `@` is stripped), count the commits to that path strictly after that commit (`<hash>..HEAD`, not an inclusive date range). This works when the project root is a subdirectory of the repository. A ref that resolves outside the project root -- including an absolute path -- and the `@` forms that name no repo file (`@~/` home imports, `@scope/pkg` package mentions, `@/` bundler aliases) are not counted. Refs are not resolved through symlinks: a file reached through a symlinked directory counts 0.
 3. If there are commits to referenced paths and the file is old enough, flag it. The message names the most active path; the detail counts distinct commits (`1 total commit to referenced paths since last update.` / `N total commits ...`).
 4. Shallow clones are skipped: their history cannot show the commits.
 
@@ -504,7 +504,7 @@ Reports token cost attributable to the **always-loaded** tier: files Claude Code
 
 "Always-loaded" files, each tied to the tool that loads it: `CLAUDE.md`, `CLAUDE.local.md` and `.claude/CLAUDE.md` (Claude Code), `AGENTS.md` and `AGENTS.override.md` (Codex), `AGENT.md` (Amp), `GEMINI.md` (Gemini CLI), `.cursorrules` (Cursor), `.windsurfrules` and `.devin/global_rules.md` (Windsurf), `.clinerules` (Cline), `.aiderules` (Aider), `.continuerules` (Continue), `.rules` (Zed), `.goosehints` and `.goose/instructions.md` (Goose), `replit.md` (Replit), `.github/copilot-instructions.md` (GitHub Copilot), `.junie/guidelines.md` (Junie).
 
-Rules files count only in the agent rules directories: `.claude/rules/` (Claude Code), `.cursor/rules/` (Cursor), `.windsurf/rules/` and `.devin/rules/` (Windsurf), `.clinerules/` (Cline), `.continue/rules/` (Continue), `.aide/rules/` (Aide), `.amazonq/rules/` (Amazon Q), `.aiassistant/rules/` (JetBrains AI Assistant). Any other `rules/` directory does not. A rule there is on-demand when its frontmatter sets `paths:` or `globs:`, or (Windsurf) a `trigger` other than `always_on`; otherwise it is always-loaded. A Cursor rule (`.mdc`, or `.md` / `RULE.md` in `.cursor/rules/`) with `alwaysApply: true` is always-loaded and one with `alwaysApply: false` is on-demand; an `.mdc` rule without `alwaysApply: true` is on-demand. `.github/instructions/*` is always on-demand. An indented `---` does not close frontmatter.
+Rules files count only in the agent rules directories: `.claude/rules/` (Claude Code), `.cursor/rules/` (Cursor), `.windsurf/rules/` and `.devin/rules/` (Windsurf), `.clinerules/` (Cline), `.continue/rules/` (Continue), `.aide/rules/` (Aide), `.amazonq/rules/` (Amazon Q), `.aiassistant/rules/` (JetBrains AI Assistant). Any other `rules/` directory does not. A rule there is on-demand when its frontmatter sets `paths:` or `globs:`, or (Windsurf) a `trigger` other than `always_on`; otherwise it is always-loaded. A Cursor rule (`.mdc`, or `.md` / `RULE.md` in `.cursor/rules/`) with `alwaysApply: true` is always-loaded and one with `alwaysApply: false` is on-demand; an `.mdc` rule or a folder-style `.cursor/rules/*/RULE.md` without `alwaysApply: true` is on-demand. `.github/instructions/*` is always on-demand. An indented `---` does not close frontmatter.
 
 | Rule ID                                | Severity | Trigger                                                                                                                                                                                                                                                                                                                                 | Message                                                                                                    |
 | -------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
@@ -541,7 +541,7 @@ When a package is in `dependencies`, `devDependencies`, `peerDependencies` or `o
 - `"we use {tech}"`, `"uses {tech}"`, `"using {tech}"`, `"built with {tech}"`, `"powered by {tech}"`, `"written in {tech}"`, `"This is a {tech} project"`
 - `"{tech} project"`, `"{tech} app"`, `"{tech} application"`, `"{tech} codebase"`
 
-A bare imperative `"use {tech}"` and any directive line (`Use`/`Prefer`/`Avoid`/`Never`/`Always`/`Don't`/`Stick to`/`Default to`...) do not count: they say how to use a tool, not what the stack is.
+Lines inside fenced code blocks and HTML comments are not scanned by either `tech-mention` or `discoverable-dir`. A bare imperative `"use {tech}"` and any directive line (`Use`/`Prefer`/`Avoid`/`Never`/`Always`/`Don't`/`Stick to`/`Default to`...) do not count: they say how to use a tool, not what the stack is.
 
 **Known package-to-technology mappings (partial list):**
 
@@ -674,7 +674,7 @@ A bare "2 spaces" needs a verb (use/prefer/enforce) or indentation context: "Lea
 **Notes:**
 
 - Only flag contradictions _across_ files. A single file contradicting itself is unusual and likely intentional (e.g., "use camelCase for variables, PascalCase for components").
-- Only compare files where one's directory contains the other's: a nested `packages/a/CLAUDE.md` and the root `CLAUDE.md` both apply in `packages/a`, but two sibling packages never apply together. A dot-directory such as `.cursor/rules` governs its parent.
+- Only compare files where one's directory contains the other's: a nested `packages/a/CLAUDE.md` and the root `CLAUDE.md` both apply in `packages/a`, but two sibling packages never apply together. A dot-directory such as `.cursor/rules` governs its parent. The three-or-more-file form lists only files on one such chain: a root file that disagrees with two sibling packages is two pair conflicts, not one cluster naming the siblings together.
 - Naming directives are scoped by object: "Use snake_case for Python functions" belongs to the `python function` bucket and reports as `naming convention (python function) conflict: ...`. Differently scoped directives, and a general directive ("Use camelCase.") with an object-scoped one, never conflict.
 - Directives inside fenced code and HTML comments are ignored.
 - A pair issue pairs only the labels unique to each side; a label both files hold is common ground.
@@ -723,7 +723,7 @@ Checks that release/deploy CI workflows are documented in context files. When ag
 **Detection algorithm:**
 
 1. Check if `.github/workflows/` exists. If not, skip.
-2. Scan workflow filenames for release-related patterns: `release`, `deploy`, `publish`, `cd`.
+2. Scan workflow filenames for release-related patterns: `release`, `deploy`, `publish`, or `cd` as a whole word -- except the `cd` of a `CI/CD` (`ci-cd.yml`, `CI & CD`), a label test-only workflows wear too.
 3. For workflows not matched by filename, read the workflow's top-level YAML `name:` (not a step's or job's `name:`) and check for the same patterns.
 4. If no release-related workflows exist, skip (only CI/test workflows — no documentation gap).
 5. Search all context file content for release documentation phrases. They must say HOW the release happens, so a passing "see the release notes" does not count:

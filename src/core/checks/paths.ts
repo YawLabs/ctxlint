@@ -136,6 +136,14 @@ function getBasenameIndex(projectRoot: string, files: string[]): Map<string, str
   return index;
 }
 
+/**
+ * Drop the module-level project-file list, basename index and rename log.
+ * They are keyed only by projectRoot, so a long-running host (watch mode, the
+ * MCP and LSP servers) that audits the same root again after files were
+ * added, removed or committed would otherwise check refs against the stale
+ * tree. Call it at the start of every audit pass; runAudit does so, and so do
+ * the hosts before re-running a check outside runAudit.
+ */
 export function resetPathsCache(): void {
   cachedProjectFiles = null;
   cachedBasenameIndex = null;

@@ -70,6 +70,28 @@ describe('checkCiCoverage', () => {
     expect(issues.length).toBe(0);
   });
 
+  it('does not read the CD of a CI/CD workflow as a deploy workflow', async () => {
+    mkdirSync(join(tempDir, '.github', 'workflows'), { recursive: true });
+    writeFileSync(join(tempDir, '.github', 'workflows', 'ci.yml'), 'name: CI/CD\non: push');
+    writeFileSync(join(tempDir, '.github', 'workflows', 'ci-cd.yml'), 'name: Tests\non: push');
+    writeFileSync(join(tempDir, '.github', 'workflows', 'checks.yml'), 'name: CI & CD\non: push');
+
+    const files = [makeFile('CLAUDE.md', 'This project uses TypeScript.')];
+    expect(await checkCiCoverage(files, tempDir)).toEqual([]);
+  });
+
+  it('still detects a standalone CD workflow by filename and name', async () => {
+    mkdirSync(join(tempDir, '.github', 'workflows'), { recursive: true });
+    writeFileSync(join(tempDir, '.github', 'workflows', 'cd.yml'), 'name: Build\non: push');
+    writeFileSync(join(tempDir, '.github', 'workflows', 'ship.yml'), 'name: CD\non: push');
+
+    const files = [makeFile('CLAUDE.md', 'This project uses TypeScript.')];
+    const issues = await checkCiCoverage(files, tempDir);
+    expect(issues).toHaveLength(1);
+    expect(issues[0].message).toContain('cd.yml');
+    expect(issues[0].message).toContain('ship.yml');
+  });
+
   it('detects deploy workflows by filename', async () => {
     mkdirSync(join(tempDir, '.github', 'workflows'), { recursive: true });
     writeFileSync(join(tempDir, '.github', 'workflows', 'deploy.yml'), 'name: Build\non: push');

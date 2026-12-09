@@ -108,6 +108,16 @@ describe('skill/missing-frontmatter', () => {
     expect(run().filter((i) => i.ruleId === 'skill/missing-frontmatter')).toEqual([]);
   });
 
+  it('does not end the frontmatter at an indented --- inside a block scalar', () => {
+    // An indented `  ---` is block-scalar text (the shared column-0 fence
+    // rule); closing there dropped `name` and every field after it.
+    writeAgent(
+      'rule',
+      '---\ndescription: |\n  Reviews code.\n  ---\n  Then reports.\nname: rule\n---\nbody',
+    );
+    expect(run().filter((i) => i.ruleId === 'skill/missing-frontmatter')).toEqual([]);
+  });
+
   it('does not flag a complete skill', () => {
     writeSkill('ok', '---\nname: ok\ndescription: complete\n---\nbody');
     const issues = run({ ...ALL, brokenRef: false });
@@ -147,6 +157,17 @@ describe('skill/broken-ref', () => {
     writeSkill(
       'shellex',
       '---\nname: shellex\ndescription: x\n---\nRun it:\n\n```bash\n./release.sh 1.2.3\n```\n',
+    );
+    const issues = run({ ...ALL, frontmatter: false });
+    expect(issues.filter((i) => i.ruleId === 'skill/broken-ref')).toEqual([]);
+  });
+
+  it('does not flag script invocations in Windows-shell, text or markdown fences', () => {
+    const fences = ['powershell', 'pwsh', 'ps1', 'cmd', 'bat', 'fish', 'text', 'markdown'];
+    writeSkill(
+      'winshell',
+      '---\nname: winshell\ndescription: x\n---\n' +
+        fences.map((lang) => '```' + lang + '\n./run-' + lang + '.ps1\n```\n').join(''),
     );
     const issues = run({ ...ALL, frontmatter: false });
     expect(issues.filter((i) => i.ruleId === 'skill/broken-ref')).toEqual([]);
@@ -207,14 +228,14 @@ describe('skill/broken-ref', () => {
   });
 
   it('reads the language of a fence that opens on the line after another closes', () => {
-    // The ts fence must not inherit the text fence's language: its import
-    // example is skipped, while the text fence's missing ref is still reported.
+    // The ts fence must not inherit the tree fence's language: its import
+    // example is skipped, while the tree fence's missing ref is still reported.
     writeSkill(
       'adjacent',
-      "---\nname: adjacent\ndescription: x\n---\n```text\n./text-missing.md\n```\n```ts\nimport x from './ts-example.ts';\n```\n",
+      "---\nname: adjacent\ndescription: x\n---\n```tree\n./tree-missing.md\n```\n```ts\nimport x from './ts-example.ts';\n```\n",
     );
     const br = run({ ...ALL, frontmatter: false }).filter((i) => i.ruleId === 'skill/broken-ref');
-    expect(br.map((i) => i.message)).toEqual([expect.stringContaining('./text-missing.md')]);
+    expect(br.map((i) => i.message)).toEqual([expect.stringContaining('./tree-missing.md')]);
   });
 
   it('scans prose after a fence that opens on the line after another closes', () => {

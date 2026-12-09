@@ -78,35 +78,19 @@ const DIRECTIVE_CATEGORIES: DirectiveCategory[] = [
     options: [
       {
         label: 'npm',
-        patterns: [
-          /\buse\s+npm\b/i,
-          /\bnpm\s+as\s+(?:the\s+)?package\s+manager/i,
-          /\balways\s+use\s+npm\b/i,
-        ],
+        patterns: [/\buse\s+npm\b/i, /\bnpm\s+as\s+(?:the\s+)?package\s+manager/i],
       },
       {
         label: 'pnpm',
-        patterns: [
-          /\buse\s+pnpm\b/i,
-          /\bpnpm\s+as\s+(?:the\s+)?package\s+manager/i,
-          /\balways\s+use\s+pnpm\b/i,
-        ],
+        patterns: [/\buse\s+pnpm\b/i, /\bpnpm\s+as\s+(?:the\s+)?package\s+manager/i],
       },
       {
         label: 'yarn',
-        patterns: [
-          /\buse\s+yarn\b/i,
-          /\byarn\s+as\s+(?:the\s+)?package\s+manager/i,
-          /\balways\s+use\s+yarn\b/i,
-        ],
+        patterns: [/\buse\s+yarn\b/i, /\byarn\s+as\s+(?:the\s+)?package\s+manager/i],
       },
       {
         label: 'bun',
-        patterns: [
-          /\buse\s+bun\b/i,
-          /\bbun\s+as\s+(?:the\s+)?package\s+manager/i,
-          /\balways\s+use\s+bun\b/i,
-        ],
+        patterns: [/\buse\s+bun\b/i, /\bbun\s+as\s+(?:the\s+)?package\s+manager/i],
       },
     ],
   },
@@ -535,52 +519,87 @@ export function checkContradictions(files: ParsedContextFile[]): LintIssue[] {
       for (const l of b) if (!a.has(l)) bHasExtra = true;
       return aHasExtra && bHasExtra;
     };
-    const conflictingFiles = [...fileLabels.keys()].filter((f) => {
-      for (const otherFile of fileLabels.keys()) {
-        if (otherFile === f) continue;
-        if (conflictsWith(f, otherFile)) return true;
-      }
-      return false;
-    });
-
-    if (conflictingFiles.length < 2) continue;
-
     const idx = directiveIndex.get(category)!;
 
-    if (conflictingFiles.length === 2) {
-      const [fileA, fileB] = conflictingFiles;
-      issues.push(
-        ...pairIssues(
-          category,
-          { file: fileA, labels: fileLabels.get(fileA)!, index: idx },
-          { file: fileB, labels: fileLabels.get(fileB)!, index: idx },
-        ),
-      );
-    } else {
-      // 3+ file cluster — emit ONE issue listing all (file, label) entries so
-      // the user sees a coherent disagreement rather than N choose 2 pairs.
-      const entries: DetectedDirective[] = [];
-      for (const f of conflictingFiles) {
-        for (const l of fileLabels.get(f)!) {
-          entries.push(idx.get(`${f}::${l}`)!);
-        }
-      }
-      const firstEntry = entries[0];
-      const summary = entries.map((e) => `"${e.label}" in ${e.file}`).join(', ');
-      const detail = entries.map((e) => `${e.file}:${e.line} says "${e.text}"`).join('\n');
-      issues.push({
-        severity: 'warning',
-        check: 'contradictions',
-        ruleId: 'contradictions/conflict',
-        line: firstEntry.line,
-        message: `${category} conflict across ${conflictingFiles.length} files: ${summary}`,
-        suggestion: `Align on one ${category} across all context files`,
-        detail,
+    // Report per SCOPE CHAIN, not per category: files that are pairwise in
+    // scope form a chain from the root down one branch, so two sibling
+    // packages that each disagree with the root are two disagreements (root vs
+    // a, root vs b), not one three-file cluster naming a and b as conflicting
+    // with each other. One chain per leaf-most file; files in one directory
+    // share a chain.
+    const files = [...fileLabels.keys()];
+    const dirOf = new Map(files.map((f) => [f, governedDir(f)]));
+    const below = (dir: string, ancestor: string) =>
+      ancestor === '' ? dir !== '' : dir.startsWith(`${ancestor}/`);
+    // Each chain's conflicting files. Chains overlap (they share the root and
+    // any middle file), so a chain whose conflicting set is contained in
+    // another chain's set -- the same pair twice, or a pair the other chain
+    // already reports inside a cluster -- adds nothing and is dropped. Equal
+    // sets keep the first.
+    const chainSets: string[][] = [];
+    for (const leaf of files) {
+      const leafDir = dirOf.get(leaf)!;
+      if (files.some((f) => below(dirOf.get(f)!, leafDir))) continue; // not leaf-most
+      const chain = files.filter((f) => {
+        const d = dirOf.get(f)!;
+        return d === leafDir || below(leafDir, d);
       });
+      const conflicting = chain.filter((f) => chain.some((o) => o !== f && conflictsWith(f, o)));
+      if (conflicting.length >= 2) chainSets.push(conflicting);
     }
+    const covered = (inner: string[], outer: string[]) => inner.every((f) => outer.includes(f));
+    chainSets.forEach((set, i) => {
+      const redundant = chainSets.some(
+        (other, j) => j !== i && covered(set, other) && (other.length > set.length || j < i), // equal sets: keep the first
+      );
+      if (!redundant) issues.push(...conflictIssues(category, set, fileLabels, idx));
+    });
   }
 
   return issues;
+}
+
+/**
+ * The issues for one scope chain's conflicting files: a pair issue when two
+ * disagree, one cluster issue when three or more do.
+ */
+function conflictIssues(
+  category: string,
+  conflictingFiles: string[],
+  fileLabels: Map<string, Set<string>>,
+  idx: Map<string, DetectedDirective>,
+): LintIssue[] {
+  if (conflictingFiles.length === 2) {
+    const [fileA, fileB] = conflictingFiles;
+    return pairIssues(
+      category,
+      { file: fileA, labels: fileLabels.get(fileA)!, index: idx },
+      { file: fileB, labels: fileLabels.get(fileB)!, index: idx },
+    );
+  }
+
+  // 3+ file cluster — emit ONE issue listing all (file, label) entries so
+  // the user sees a coherent disagreement rather than N choose 2 pairs.
+  const entries: DetectedDirective[] = [];
+  for (const f of conflictingFiles) {
+    for (const l of fileLabels.get(f)!) {
+      entries.push(idx.get(`${f}::${l}`)!);
+    }
+  }
+  const firstEntry = entries[0];
+  const summary = entries.map((e) => `"${e.label}" in ${e.file}`).join(', ');
+  const detail = entries.map((e) => `${e.file}:${e.line} says "${e.text}"`).join('\n');
+  return [
+    {
+      severity: 'warning',
+      check: 'contradictions',
+      ruleId: 'contradictions/conflict',
+      line: firstEntry.line,
+      message: `${category} conflict across ${conflictingFiles.length} files: ${summary}`,
+      suggestion: `Align on one ${category} across all context files`,
+      detail,
+    },
+  ];
 }
 
 interface PairSide {

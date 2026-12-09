@@ -1,4 +1,3 @@
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   isDirectory,
@@ -6,6 +5,8 @@ import {
   loadPackageJson,
   type PackageJson,
 } from '../../utils/fs.js';
+import { nonProseLineMask } from '../../utils/markdown.js';
+import { realPath } from '../../utils/real-path.js';
 import { jaccardSimilarityFromSets, toLineSet } from '../../utils/similarity.js';
 import { countTokens } from '../../utils/tokens.js';
 import type { ParsedContextFile, LintIssue } from '../types.js';
@@ -188,6 +189,11 @@ export async function checkRedundancy(
   projectRoot: string,
 ): Promise<LintIssue[]> {
   const issues: LintIssue[] = [];
+  const lines = file.content.split('\n');
+  // Both checks read prose only (the same mask contradictions.ts uses): a
+  // package name in a code sample or a `"files are in src/"` line inside an
+  // HTML comment describes nothing the agent is told.
+  const nonProse = nonProseLineMask(lines);
 
   // Check 1: Technology mentions that are inferable from package.json. At most
   // one issue per line, listing every tech it names, so the line's tokens are
@@ -202,10 +208,10 @@ export async function checkRedundancy(
     ]);
 
     const compiledPatterns = getCompiledPatterns(allDeps);
-    const lines = file.content.split('\n');
 
     if (compiledPatterns.length > 0) {
       for (let i = 0; i < lines.length; i++) {
+        if (nonProse[i]) continue;
         const line = lines[i];
         if (DIRECTIVE_LINE.test(line)) continue;
         const hits = techHits(line, compiledPatterns);
@@ -230,8 +236,8 @@ export async function checkRedundancy(
   }
 
   // Check 2: Directory structure descriptions that match actual structure
-  const lines = file.content.split('\n');
   for (let i = 0; i < lines.length; i++) {
+    if (nonProse[i]) continue;
     const line = lines[i];
     // Match patterns like "Components are in src/components/" or "Tests go in
     // tests/". The leading \b keeps the verb from matching inside another
@@ -284,14 +290,6 @@ function linkTarget(file: ParsedContextFile): string | undefined {
   return path.resolve(path.dirname(file.filePath), file.symlinkTarget);
 }
 
-function realPath(p: string): string | undefined {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * True when one file is a symlink to the other -- the recommended
  * `AGENTS.md -> CLAUDE.md` setup, whose "100% overlap" is the point, not a
@@ -303,7 +301,7 @@ function isSymlinkPair(a: ParsedContextFile, b: ParsedContextFile): boolean {
   if (linkTarget(a) === path.resolve(b.filePath)) return true;
   if (linkTarget(b) === path.resolve(a.filePath)) return true;
   const realA = realPath(a.filePath);
-  return realA !== undefined && realA === realPath(b.filePath);
+  return realA !== null && realA === realPath(b.filePath);
 }
 
 export function checkDuplicateContent(files: ParsedContextFile[]): LintIssue[] {

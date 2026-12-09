@@ -1,3 +1,4 @@
+import * as path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { checkStaleness } from '../staleness.js';
 import type { ParsedContextFile } from '../../types.js';
@@ -186,7 +187,7 @@ describe('checkStaleness', () => {
     expect(issues).toHaveLength(0);
   });
 
-  // getCommitsSinceBatch matches exact paths / dir prefixes only (no glob
+  // getCommitActivity matches exact paths / dir prefixes only (no glob
   // support), so staleness must convert glob refs before the batch call --
   // otherwise a file whose only refs are globs can never go stale.
   it('converts a glob ref to its static directory prefix for the batch call', async () => {
@@ -323,5 +324,73 @@ describe('checkStaleness', () => {
 
     const callPaths = mockedGetCommitActivity.mock.calls[0][1];
     expect([...callPaths].sort()).toEqual(['docs/readme.md', 'src/', 'src/lib/']);
+  });
+
+  describe('Claude Code @-imports', () => {
+    function oldDoc(filePath: string, refs: string[]) {
+      mockedIsGitRepo.mockResolvedValue(true);
+      mockedGetFileLastCommit.mockResolvedValue(
+        commitAt(new Date(Date.now() - 45 * 24 * 60 * 60 * 1000)),
+      );
+      mockedGetCommitActivity.mockImplementation(async (_root, paths) =>
+        activity(paths, Object.fromEntries(paths.map((p) => [p, 2]))),
+      );
+      return makeParsedFile({
+        filePath,
+        references: {
+          paths: refs.map((value, i) => ({ value, line: i + 1, column: 1 })),
+          commands: [],
+        },
+      });
+    }
+
+    it("strips the @ and resolves against the importing file's directory", async () => {
+      const file = oldDoc('/project/packages/a/CLAUDE.md', ['@./rules/x.md', '@rules/y.md']);
+      const issues = await checkStaleness(file, '/project');
+      const callPaths = mockedGetCommitActivity.mock.calls[0][1];
+      expect([...callPaths].sort()).toEqual(['packages/a/rules/x.md', 'packages/a/rules/y.md']);
+      // The label is still the import as written.
+      expect(issues[0].message).toContain('@./rules/x.md has 2 commits since');
+    });
+
+    it('skips home imports, scoped package mentions and bundler aliases', async () => {
+      const file = oldDoc('/project/CLAUDE.md', [
+        '@~/.claude/rules.md',
+        '@anthropic-ai/sdk',
+        '@/components/ui',
+      ]);
+      expect(await checkStaleness(file, '/project')).toEqual([]);
+      expect(mockedGetCommitActivity).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('absolute refs', () => {
+    function oldDoc(refs: string[]) {
+      mockedIsGitRepo.mockResolvedValue(true);
+      mockedGetFileLastCommit.mockResolvedValue(
+        commitAt(new Date(Date.now() - 45 * 24 * 60 * 60 * 1000)),
+      );
+      mockedGetCommitActivity.mockImplementation(async (_root, paths) => activity(paths));
+      return makeParsedFile({
+        references: {
+          paths: refs.map((value, i) => ({ value, line: i + 1, column: 1 })),
+          commands: [],
+        },
+      });
+    }
+
+    it('relativizes an absolute ref inside the root', async () => {
+      await checkStaleness(oldDoc([path.resolve('/project/src/a.ts')]), path.resolve('/project'));
+      expect(mockedGetCommitActivity.mock.calls[0][1]).toEqual(['src/a.ts']);
+    });
+
+    it('drops an absolute ref outside the root, so git is never asked to log everything', async () => {
+      const issues = await checkStaleness(
+        oldDoc([path.resolve('/elsewhere/x.ts')]),
+        path.resolve('/project'),
+      );
+      expect(issues).toEqual([]);
+      expect(mockedGetCommitActivity).not.toHaveBeenCalled();
+    });
   });
 });

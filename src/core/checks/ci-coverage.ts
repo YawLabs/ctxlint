@@ -2,8 +2,16 @@ import type { ParsedContextFile, LintIssue } from '../types.js';
 import { readWorkflowFiles, topLevelWorkflowName } from './workflow-files.js';
 
 // Workflow filenames or top-level YAML `name:` values that indicate
-// release/deploy workflows
-const RELEASE_FILENAME_PATTERNS = [/release/i, /deploy/i, /publish/i, /\bcd\b/i];
+// release/deploy workflows. A standalone "CD" (`cd.yml`, `name: CD`) counts,
+// but not the "CD" of a "CI/CD" (`name: CI/CD`, `ci-cd.yml`): that label is
+// as often worn by a test-only workflow, and one that really deploys says so
+// with "deploy", "release" or "publish" somewhere in its name.
+const RELEASE_FILENAME_PATTERNS = [
+  /release/i,
+  /deploy/i,
+  /publish/i,
+  /(?<!\bci\s*[/&+_-]\s*)\bcd\b/i,
+];
 
 // Word stems, so "Releases are cut", "Releasing via", "Deploys to", "Deployment
 // is handled", "publishes to" all count -- not just the bare verb.
