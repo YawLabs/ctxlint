@@ -8,6 +8,50 @@ See [Versioning policy](#versioning-policy) below.
 
 ## [Unreleased]
 
+### Security
+
+- **`mcp-security/empty-auth-credential` no longer echoes the Authorization value.** For a scheme glued to a ref (`Basic${USER}:password`) the message and suggestion named the whole header value, so a literal password after the ref reached CLI, SARIF and MCP output. They now name only the scheme and the ref.
+- **`session-unverified-gate-claimed-clean` masks the gate command.** The detail showed the raw first 120 characters of the command, so `NPM_TOKEN=... npm test` printed the token; it now shows the masked command head, like `session-loop-detection`.
+- **One shared list of key formats.** `mcp-security/hardcoded-api-key` now detects `npm_`, `AIza` (Google), `sk_live_` (Stripe), `ghs_`/`gho_`/`ghr_` (GitHub), `ASIA` (AWS STS) and `sk-svcacct-` keys, and output redaction now also masks GitLab (`glpat-`), Square (`sq0atp-`), age (`AGE-SECRET-KEY-`) and JWT tokens.
+- **`ctxlint_validate_path` rejects paths that leave the project root through a symlink or junction.**
+
+### Added
+
+- **`mcp-schema/server-not-object`.** A server entry whose value is not an object has its own rule instead of `mcp-schema/unknown-transport`.
+- **`mcp-env/not-interpolated`.** Claude Desktop, Cline and Amazon Q pass `${VAR}` to the server literally; this warning fires whether or not the variable is set, and `mcp-env/unset-variable` no longer fires for those clients.
+- **A warning when both `.ctxlintrc` and `.ctxlintrc.json` exist**, since only `.ctxlintrc` is read.
+- **JSON results carry a `kind` on each file row** (`context`, `settings`, `mcp`, `session`, `skill`).
+
+### Changed
+
+- **`mcp-security/hardcoded-api-key` needs a key-shaped value for the no-prefix heuristic.** Config words like `oauth-client-credentials` under `AUTH_MODE` are no longer flagged, and values flagged only by the heuristic are no longer autofixed to an unset `${VAR}` (which broke a working config).
+- **`mcp-security/http-no-tls` fires when an env ref sits only in the path, query or fragment**; it is skipped only when the ref is in the scheme or host.
+- **`--tokens` with `--format json|sarif` exits 2** instead of printing the text table where a JSON/SARIF document was expected. **`--depth` rejects** a value that is not a non-negative integer with exit 2.
+- **Staleness dates a file by its committer date**, so a recently rebased or cherry-picked doc no longer reads as months old.
+- **An ignore rule that matches a finding another rule already dropped counts as fired**, so a `.ctxlintignore` rule shadowed by a config `ignoreRules` entry is no longer reported as "never fired".
+- **Commands:** `my-`/`sample-`/`example-` module names are checked unless they are generic stand-ins (`my-module`, `my-app`, ...); `.mvn/maven.config` is read from the nearest `.mvn` at or above the Maven working dir; an unparseable `.claude/settings.json` is ignored whole when reading denies, as tier-tokens and hook-coverage already did.
+- **tier-tokens:** a folder-style Cursor rule (`.cursor/rules/<name>/RULE.md`) without `alwaysApply: true` is on-demand, like an `.mdc` rule.
+- **`session-default-branch-accumulation`** ignores files that are clean in the live working tree (committed by hand after the session), and counts one file once whatever its slash style.
+- **`session-shared-temp-path`** pairs a write and a read only within one session, in line order.
+- **Session audits read only the current project's memories** unless `session-duplicate-memory` runs.
+
+### Fixed
+
+- **hook-coverage no longer reports working hooks as dead.** Only the script a hook runs is checked, not path-shaped arguments (`gate.sh --out ./reports/last.json`, `test -f ./lock && exit 2`); `${CLAUDE_PROJECT_DIR:-.}/...` resolves to the project dir; `cmd &> log ./x.sh` and `sudo -h ./x.sh` are tokenized correctly.
+- **Staleness counts `@`-imports** (`@./rules/x.md`, `@rules/x.md`), so an import-heavy CLAUDE.md can go stale; an absolute ref outside the root is no longer passed to git, and a file under a symlinked directory is dated by its real path.
+- **`commands/exit-status-masked`:** a 4-backtick fence holding a 3-backtick block is one block, so `set -o pipefail` scoping is right; verifiers run as `npx @biomejs/biome`, `npx eslint@9`, or through `env`/`nohup`/`exec` are caught.
+- **JVM selectors:** `./mvnw -pl core\` (continuation glued to the word) no longer checks `core\` as a module; `./gradlew --rerun :a:test` and similar options no longer swallow the task path.
+- **`tsc-alias`, `eslint-*` and `npx-cli` are no longer read as `tsc` / `eslint` / `npx`.**
+- **tier-tokens:** `.junie/AGENTS.md` is attributed to Junie, not Codex; hook script paths are split shell-style.
+- **MCP:** Cline's `"type": "streamableHttp"` is accepted; `.vscode/mcp.json` reads `servers` when a stray `mcpServers` key is also present; git-tracked detection runs under the C locale; `args-path-missing` no longer flags model ids (`meta-llama/Llama-3.1`) or globs and checks `.\x` paths on Windows; `identical-across-scopes` treats `${K}`, `${env:K}` and `${{ secrets.K }}` as the same ref and respects differing `${VAR:-default}` defaults; `unset-variable` is reported once per server and variable; the `disabled-server` message names its file.
+- **`ctxlint_token_report` honours `.ctxlintrc` `exclude` and `contextFiles`**, and `ctxlint_audit` / `ctxlint_fix` honour `contextFiles` as the CLI does.
+- **`--fix` applies line-1 fixes in files that start with a BOM**, and its skip messages name the file once, relative to the root.
+- **Reporting:** a clean Cline MCP config is no longer counted as a context file; SARIF findings in user-global MCP configs point at the real file and line; symlinked MCP configs are reported as symlinks; the token report says when counts are estimates rather than claiming cl100k_base.
+- **An audit no longer aborts when a file is deleted mid-scan**, and library callers running several audits in one process no longer get a stale file list. The LSP buffer audit reports version skew.
+- **Context checks:** redundancy skips code fences and HTML comments; skill frontmatter is not closed by an indented `---` in a block scalar; skill refs in powershell/cmd/fish/text fences are skipped like bash; sibling packages that each disagree with the root are separate conflicts; a test-only `CI/CD` workflow is not a release workflow; the inline command column with leading spaces is right.
+- **Session:** transcripts are no longer read twice on case-insensitive filesystems; `cp -f`/`copy /Y` flags no longer misparse temp-path writes; `npx --yes biome check` and `command -v tsc` are read correctly as gate / not a gate; Git Bash paths (`/c/Users/...`) in memories are checked as `C:/Users/...`; the two encodings of one project dir are not cross-project duplicates; `session-missing-secret` folds case on Windows only; `session-large-read` uses the shared truncation note.
+- **Git:** a bare repository (or the inside of `.git`) is no longer treated as a work tree; ssh:// remotes with a port give the right org, looked up once per audit.
+
 ## [0.30.1] - 2026-12-02
 
 ### Fixed
