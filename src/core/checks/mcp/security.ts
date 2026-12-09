@@ -2,38 +2,68 @@ import type { ParsedMcpConfig, LintIssue, McpServerEntry, FixAction } from '../.
 import { locateServerValue } from '../../mcp-parser.js';
 import { formatEnvRef } from './env.js';
 import { isLoopbackHost } from './loopback.js';
+import {
+  SECRET_FORMATS,
+  classTransitions,
+  skShortLooksRandom,
+  type SecretFormat,
+} from '../../secret-patterns.js';
 
-// Known API key patterns (high-entropy + known prefixes)
-const API_KEY_PATTERNS = [
-  // The prefixed sk- forms need [_-] in the class: modern OpenAI (sk-proj-...)
-  // and Anthropic (sk-ant-api03-...) keys carry interior hyphens that would
-  // otherwise stop the match short of the length floor. The generic sk- form
-  // must stay alphanumeric-only: with [-_] it would swallow any kebab-case
-  // identifier starting with "sk-" (e.g. sk-canary-deployment-2026) and feed
-  // a non-secret to the destructive env-var autofix. The leading \b keeps the
-  // run from starting mid-word ("whisk-", "desk-").
-  /\bsk-ant-[A-Za-z0-9_-]{20,}/, // Anthropic
-  /\bsk-proj-[A-Za-z0-9_-]{20,}/, // OpenAI project-scoped
-  /\bsk-[a-zA-Z0-9]{20,}/, // OpenAI classic / generic
-  /ghp_[a-zA-Z0-9]{36}/, // GitHub PAT
-  /ghu_[a-zA-Z0-9]{36}/, // GitHub user token
-  /github_pat_[a-zA-Z0-9_]{80,}/, // GitHub fine-grained PAT
-  /xoxb-[0-9]{10,}/, // Slack bot
-  /xoxp-[0-9]{10,}/, // Slack user
-  /AKIA[0-9A-Z]{16}/, // AWS access key
-  /AGE-SECRET-KEY-1[a-zA-Z0-9]+/, // age encryption key
-  /glpat-[a-zA-Z0-9_\-]{20}/, // GitLab PAT
-  /sq0atp-[a-zA-Z0-9_\-]{22}/, // Square
-  // JWT (Supabase anon/service keys, many API gateways): base64url header and
-  // payload both start with `{"` -> `eyJ`. The dots keep it out of the
-  // high-entropy class, so without this pattern it was never flagged.
-  /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
-];
+// Known API key formats come from the shared list (secret-patterns.ts), the
+// same one content-secrets detects and redactSecrets masks with, so a prefix
+// added there is caught here too.
+//
+// One extra guard on the generic OpenAI form: its body class takes `-`/`_`
+// (modern sk-proj-/sk-svcacct- keys carry interior hyphens), so a kebab-case
+// identifier with a digit (sk-canary-deployment-2026) would otherwise feed a
+// non-secret to the destructive env-var autofix. A hyphenated body there must
+// carry a random-looking segment; sk-proj- keys keep the old unguarded match.
+function acceptsKnownKey(format: SecretFormat, match: string): boolean {
+  if (format.accept && !format.accept(match)) return false;
+  if (format.id === 'openai' && !match.startsWith('sk-proj-')) {
+    const body = match.slice(3);
+    if (/[-_]/.test(body) && !skShortLooksRandom(match)) return false;
+  }
+  return true;
+}
 
-// Match any env var reference syntax: ${VAR}, ${env:VAR}, ${{ secrets.VAR }}
-const ENV_VAR_REF = /\$\{[^}]+\}/;
+// The shared formats carry `\b` on both ends, which suits prose scanning but
+// misses a key glued to word characters in a config value (`x_AKIA...`,
+// `prefixghp_...`, `ghp_..._suffix`) -- forms the old unanchored patterns
+// here caught. Matching drops both boundaries, except the leading one on the
+// sk- formats (it keeps a run from starting mid-word: `whisk-`, `desk-`), the
+// JWT (`eyJ` also opens ordinary base64) and ASIA (it sits inside words:
+// EURASIA, CAUCASIAN), where a mid-word start would feed a non-secret to the
+// destructive env-var autofix.
+const KEEPS_LEADING_BOUNDARY: ReadonlySet<string> = new Set([
+  'anthropic',
+  'openai',
+  'stripe-live',
+  'jwt',
+  'aws-asia',
+]);
+const KNOWN_KEY_MATCHERS: readonly { format: SecretFormat; regex: RegExp }[] = SECRET_FORMATS.map(
+  (format) => {
+    let source = format.regex.source.replace(/\\b$/, '');
+    if (!KEEPS_LEADING_BOUNDARY.has(format.id)) source = source.replace(/^\\b/, '');
+    return { format, regex: new RegExp(source, format.regex.flags) };
+  },
+);
 
-// High-entropy string: >20 chars, all alphanumeric/base64
+// One env var reference: ${VAR}, ${env:VAR}, or a whole GitHub-style
+// ${{ secrets.VAR }} -- tried first, since the plain form stops at its first
+// `}` and would leave a stray `}` behind (read as a literal credential).
+const ENV_REF_SOURCE = '\\$\\{\\{[^}]*\\}\\}|\\$\\{[^}]*\\}';
+const ENV_VAR_REF = new RegExp(ENV_REF_SOURCE);
+const ENV_VAR_REFS = new RegExp(ENV_REF_SOURCE, 'g');
+
+// The scheme and authority of a url (`http://host:port`), or, for a value
+// that does not start with `scheme://`, its leading run up to the first
+// / ? #. An env ref inside this span decides where the request goes.
+const URL_SCHEME_AND_HOST = /^[^/?#]*(?:\/\/[^/?#]*)?/;
+
+// Candidate secret: >20 chars, all alphanumeric/base64. Only a candidate --
+// isHighEntropySecret also demands a key shape.
 const HIGH_ENTROPY_PATTERN = /^[A-Za-z0-9+/=_-]{21,}$/;
 
 // URL secret query params. The value group captures everything up to the next
@@ -50,8 +80,12 @@ const AUTH_SCHEME_ONLY =
 
 // The same scheme words immediately followed by an env ref with no whitespace
 // ("Bearer${TOKEN}"): the header reaches the server as "Bearer<token>".
-const AUTH_SCHEME_GLUED_TO_REF =
-  /^\s*(?:bearer|basic|token|digest|negotiate|ntlm|hoba|mutual|vapid|scram-sha-1|scram-sha-256|dpop|gnap|privatetoken|concealed)\$\{/i;
+// Captures the scheme word and the whole ref it is glued to (ENV_REF_SOURCE).
+const AUTH_SCHEME_GLUED_TO_REF = new RegExp(
+  '^\\s*(bearer|basic|token|digest|negotiate|ntlm|hoba|mutual|vapid|scram-sha-1|scram-sha-256|dpop|gnap|privatetoken|concealed)' +
+    `(${ENV_REF_SOURCE})`,
+  'i',
+);
 
 // `scheme://userinfo@` -- userinfo stops at the first / ? # of the authority.
 const URL_USERINFO = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)@/i;
@@ -135,7 +169,7 @@ const NON_SECRET_NAME_SUFFIXES: ReadonlySet<string> = new Set([
 // the whole value as "safe" -- only the secret-bearing portion being itself an
 // env ref makes it safe. Used by the bearer / header / env / url scans below.
 function stripEnvVarRefs(value: string): string {
-  return value.replace(/\$\{[^}]*\}/g, '');
+  return value.replace(ENV_VAR_REFS, '');
 }
 
 // The one contiguous literal run of `value` once its ${...} spans are cut
@@ -146,7 +180,7 @@ function stripEnvVarRefs(value: string): string {
 // so the finding is reported without a fix.
 function singleLiteralSpan(value: string): string | null {
   const pieces = value
-    .split(/\$\{[^}]*\}/)
+    .split(ENV_VAR_REF)
     .map((p) => p.trim())
     .filter(Boolean);
   return pieces.length === 1 ? pieces[0] : null;
@@ -180,16 +214,18 @@ function hasLiteralUrlCredentials(url: string): boolean {
 }
 
 function isKnownApiKey(value: string): boolean {
-  return API_KEY_PATTERNS.some((p) => p.test(value));
+  return findKnownApiKey(value) !== null;
 }
 
 // Return the first known-API-key substring in value, or null. Used to build a
 // precise fix (replace just the literal key, not the whole value, so a
 // `--flag=KEY` arg keeps its flag and a neighbouring ${VAR} survives).
 function findKnownApiKey(value: string): string | null {
-  for (const p of API_KEY_PATTERNS) {
-    const m = value.match(p);
-    if (m) return m[0];
+  for (const { format, regex } of KNOWN_KEY_MATCHERS) {
+    // matchAll copies the global regex, so its lastIndex is never shared.
+    for (const m of value.matchAll(regex)) {
+      if (acceptsKnownKey(format, m[0])) return m[0];
+    }
   }
   return null;
 }
@@ -240,9 +276,18 @@ function looksLikeFilesystemPath(value: string): boolean {
   return /^(~|\.{1,2})?[\\/][^\\/]+[\\/]/.test(value) || /^[A-Za-z]:[\\/]/.test(value);
 }
 
+// A random key mixes letters with digits, and somewhere has a run of 8+
+// chars (between `-`/`_` separators) that switches class at least twice
+// (`q8Zt3LmP`, `3f9a0c2b`). A config word list -- `oauth-client-credentials`,
+// `persistent-redis-cluster-v2` -- has no digit or no such run.
+function isKeyShaped(value: string): boolean {
+  if (!/[0-9]/.test(value) || !/[A-Za-z]/.test(value)) return false;
+  return value.split(/[-_]/).some((seg) => seg.length >= 8 && classTransitions(seg) >= 2);
+}
+
 // Callers pass the env-ref-stripped residue, so a pure ${VAR} arrives as ''.
 function isHighEntropySecret(value: string): boolean {
-  return HIGH_ENTROPY_PATTERN.test(value) && !looksLikeFilesystemPath(value);
+  return HIGH_ENTROPY_PATTERN.test(value) && isKeyShaped(value) && !looksLikeFilesystemPath(value);
 }
 
 /**
@@ -385,20 +430,28 @@ export async function checkMcpSecurity(
     for (const [headerName, headerValue] of Object.entries(server.headers ?? {})) {
       if (!isAuthorizationHeader(headerName)) continue;
       const bare = AUTH_SCHEME_ONLY.test(headerValue);
-      const glued = !bare && AUTH_SCHEME_GLUED_TO_REF.test(headerValue);
-      if (!bare && !glued) continue;
+      const gluedMatch = bare ? null : headerValue.match(AUTH_SCHEME_GLUED_TO_REF);
+      if (!bare && !gluedMatch) continue;
+      const glued = {
+        scheme: gluedMatch?.[1] ?? '',
+        ref: gluedMatch?.[2] ?? '',
+        more: gluedMatch !== null && headerValue.trimEnd().length > gluedMatch[0].length,
+      };
       const loc = locateServerValue(config, server, ['headers', headerName]);
       issues.push({
         severity: 'warning',
         check: 'mcp-security',
         ruleId: 'mcp-security/empty-auth-credential',
         line: loc?.line ?? server.line,
+        // The glued form names only the scheme word and the env ref it is
+        // glued to -- never the rest of the value, which may carry a literal
+        // password (`Basic${USER}:hunter2`) that must not reach the output.
         message: bare
           ? `Server "${server.name}": ${headerName} header is "${headerValue.trim()}" with no credential`
-          : `Server "${server.name}": ${headerName} header "${headerValue}" has no space between the scheme and the credential`,
+          : `Server "${server.name}": ${headerName} header has no space between the scheme "${glued.scheme}" and "${glued.ref}"`,
         suggestion: bare
           ? `Add the credential from an env var, e.g. "${headerValue.trim()} ${'${TOKEN}'}", or remove the header`
-          : `Put a space after the scheme: "${headerValue.replace(/^(\s*[A-Za-z][A-Za-z0-9._-]*)\$\{/, '$1 ${')}"`,
+          : `Put a space after the scheme: "${glued.scheme} ${glued.ref}${glued.more ? '...' : ''}"`,
       });
     }
   }
@@ -465,21 +518,21 @@ export async function checkMcpSecurity(
         // literal key next to an unrelated ${VAR} must still flag), or a
         // high-entropy literal under a secret-suggesting name (X-API-Key,
         // X-Auth-Token) -- many APIs issue keys with no recognizable prefix.
-        // The fix targets only the literal (the known key, or the value's
-        // single literal run), never a ${...} sitting beside it.
+        // Only a known key gets a fix, and it targets just that literal,
+        // never a ${...} sitting beside it: a heuristic hit may be a config
+        // word, and rewriting it to an unset ${VAR} would break the server.
         const known = findKnownApiKey(residue);
         if (!known && !(nameSuggestsSecret(headerName) && isHighEntropySecret(residue))) continue;
-        const secret = known ?? singleLiteralSpan(headerValue);
         issues.push(
           apiKeyIssue(
-            secret === null
+            known === null
               ? undefined
               : buildSecretFix(
                   config,
                   server,
                   ['headers', headerName],
-                  secret,
-                  nameFor(headerVarName(server.name, headerName, false), secret),
+                  known,
+                  nameFor(headerVarName(server.name, headerName, false), known),
                 ),
           ),
         );
@@ -496,24 +549,23 @@ export async function checkMcpSecurity(
         // Known API key patterns (sk-, ghp_, AKIA, JWT, etc.) always flag;
         // the fix then replaces just the key. The high-entropy heuristic only
         // fires when the variable name suggests a secret -- avoids false
-        // positives on BUILD_ID, *_VERSION, *_COMMIT, etc. -- and replaces
-        // the value's single literal run (a ${...} beside it survives; a
-        // literal split around one gets no fix).
+        // positives on BUILD_ID, *_VERSION, *_COMMIT, etc. -- and is
+        // reported without a fix: the value only looks random, and
+        // rewriting a working setting to an unset ${VAR} breaks the server.
         const known = findKnownApiKey(scanned);
         if (!known && !(nameSuggestsSecret(envName) && isHighEntropySecret(scanned))) continue;
-        const secret = known ?? singleLiteralSpan(envValue);
         // The server reads this value from `envName`, so the reference keeps
         // that name (GITHUB_TOKEN stays GITHUB_TOKEN).
         issues.push(
           apiKeyIssue(
-            secret === null
+            known === null
               ? undefined
               : buildSecretFix(
                   config,
                   server,
                   ['env', envName],
-                  secret,
-                  nameFor(toEnvVarName(envName), secret),
+                  known,
+                  nameFor(toEnvVarName(envName), known),
                 ),
           ),
         );
@@ -575,8 +627,11 @@ export async function checkMcpSecurity(
     // Check URL for non-TLS (http:// for non-localhost)
     if (server.url) {
       try {
-        // Only check if URL doesn't contain env var refs
-        if (!ENV_VAR_REF.test(server.url)) {
+        // Skip only when an env ref sits in the scheme or host
+        // (`${PROTO}://...`, `http://${HOST}/`), where it decides the
+        // transport; one in the path or query (`?ws=${WS}`) changes neither.
+        const schemeAndHost = server.url.match(URL_SCHEME_AND_HOST)?.[0] ?? server.url;
+        if (!ENV_VAR_REF.test(schemeAndHost)) {
           const parsed = new URL(server.url);
           if (parsed.protocol === 'http:' && !isLoopbackHost(parsed.hostname)) {
             issues.push({

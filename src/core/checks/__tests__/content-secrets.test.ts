@@ -420,6 +420,12 @@ describe('redactSecrets', () => {
     'sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX123/foo',
     'npm_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8.json',
     'ASIAABCDEFGHIJKLMNOP/x',
+    // Shared formats content-secrets does not report but output must not
+    // carry either (mcp-security flags them in configs).
+    `glpat-${'Ab1Cd2Ef3Gh4Ij5Kl6Mn'}`,
+    `sq0atp-${'Ab1Cd2Ef3Gh4Ij5Kl6Mn7o'}`,
+    `AGE-SECRET-KEY-1${'QQ2RR3SS4TT5UU6VV7WW8XX9YY0ZZ'.repeat(2)}`,
+    'eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoiYW5vbiJ9.abcdefghijklmnopqrstuvwxyz0123',
   ];
 
   it('replaces every known secret format with its short redacted prefix', () => {
@@ -454,6 +460,14 @@ describe('redactSecrets', () => {
         `token ${secret.slice(0, 6)}... here`,
       );
     }
+  });
+
+  it('redacts the shared redaction-only formats without reporting them in context files', async () => {
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoiYW5vbiJ9.abcdefghijklmnopqrstuvwxyz0123';
+    const glpat = `glpat-${'Ab1Cd2Ef3Gh4Ij5Kl6Mn'}`;
+    expect(redactSecrets(`key ${jwt} and ${glpat}`)).toBe('key eyJhbG... and glpat-...');
+    const issues = await checkContentSecrets(makeFile(`Key: ${jwt} ${glpat}\n`), '/project');
+    expect(issues).toEqual([]);
   });
 
   it('is idempotent', () => {
@@ -492,6 +506,8 @@ describe('redactSecrets', () => {
       'AKIA'.repeat(100_000),
       'sk-A'.repeat(100_000) + '/',
       'npm_1'.repeat(100_000) + '.x',
+      'eyJ-'.repeat(100_000),
+      'eyJabcdefghij.'.repeat(30_000) + '!',
     ];
     const start = Date.now();
     for (const s of inputs) redactSecrets(s);

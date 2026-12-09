@@ -515,6 +515,57 @@ describe('checkMcpSecurity', () => {
     expect(apiKey).toBeDefined();
   });
 
+  it.each([
+    'x_AKIAIOSFODNN7EXAMPLE',
+    'prefixghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij',
+    'ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij_suffix',
+  ])('flags a known key glued to word characters (%s) under a non-secret name', async (v) => {
+    const config = makeConfig({
+      servers: [
+        {
+          name: 'api',
+          transport: 'stdio',
+          command: 'npx',
+          args: ['server', `--x=${v}`],
+          env: { VALUE: v },
+          line: 3,
+          raw: {},
+        },
+      ],
+    });
+    const issues = await checkMcpSecurity(config, '/project');
+    expect(issues.filter((i) => i.ruleId === 'mcp-security/hardcoded-api-key')).toHaveLength(2);
+  });
+
+  it('does not read the closing brace of a ${{ secrets.X }} ref as a literal secret', async () => {
+    const config = makeConfig({
+      servers: [
+        {
+          name: 'api',
+          transport: 'stdio',
+          command: 'npx',
+          env: { API_TOKEN: '${{ secrets.API_TOKEN }}' },
+          line: 3,
+          raw: {},
+        },
+      ],
+    });
+    expect(await checkMcpSecurity(config, '/project')).toEqual([]);
+  });
+
+  it.each(['whisk-ABCDEFGHIJKLMNOPQRSTUV123', 'EURASIAPACIFICREGION2025'])(
+    'does not flag a key prefix that starts mid-word (%s)',
+    async (v) => {
+      const config = makeConfig({
+        servers: [
+          { name: 'api', transport: 'stdio', command: 'npx', env: { VALUE: v }, line: 3, raw: {} },
+        ],
+      });
+      const issues = await checkMcpSecurity(config, '/project');
+      expect(issues.filter((i) => i.ruleId === 'mcp-security/hardcoded-api-key')).toEqual([]);
+    },
+  );
+
   it('does not flag an env-ref-only arg value', async () => {
     const config = makeConfig({
       servers: [
@@ -966,8 +1017,35 @@ describe('checkMcpSecurity', () => {
       severity: 'warning',
       ruleId: 'mcp-security/empty-auth-credential',
       message:
-        'Server "c": Authorization header "Bearer${TOKEN}" has no space between the scheme and the credential',
+        'Server "c": Authorization header has no space between the scheme "Bearer" and "${TOKEN}"',
+      suggestion: 'Put a space after the scheme: "Bearer ${TOKEN}"',
     });
+  });
+
+  it('reports a scheme glued to a GitHub-style ${{ secrets.X }} ref, keeping the whole ref', async () => {
+    const issues = await checkMcpSecurity(authConfig('Bearer${{ secrets.TOKEN }}'), '/project');
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({
+      ruleId: 'mcp-security/empty-auth-credential',
+      message:
+        'Server "c": Authorization header has no space between the scheme "Bearer" and "${{ secrets.TOKEN }}"',
+      suggestion: 'Put a space after the scheme: "Bearer ${{ secrets.TOKEN }}"',
+    });
+  });
+
+  it('never echoes a literal password that follows a glued scheme and ref', async () => {
+    const issues = await checkMcpSecurity(
+      authConfig('Basic${USER}:hunter2SuperSecretPw99', false),
+      '/project',
+    );
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({
+      ruleId: 'mcp-security/empty-auth-credential',
+      message:
+        'Server "c": Authorization header has no space between the scheme "Basic" and "${USER}"',
+      suggestion: 'Put a space after the scheme: "Basic ${USER}..."',
+    });
+    expect(JSON.stringify(issues)).not.toContain('hunter2');
   });
 
   it('reports an empty credential in an untracked config too (a correctness bug, not a leak)', async () => {
@@ -975,12 +1053,16 @@ describe('checkMcpSecurity', () => {
     expect(issues.map((i) => i.ruleId)).toEqual(['mcp-security/empty-auth-credential']);
   });
 
-  it.each(['Bearer ${TOKEN}', 'Basic ${CREDS}', '${AUTH}', '${PRE}Bearer', 'Bearer\t${TOKEN}'])(
-    'does not report a well-formed or fully env-supplied Authorization: %j',
-    async (value) => {
-      expect(await checkMcpSecurity(authConfig(value), '/project')).toEqual([]);
-    },
-  );
+  it.each([
+    'Bearer ${TOKEN}',
+    'Basic ${CREDS}',
+    '${AUTH}',
+    '${PRE}Bearer',
+    'Bearer\t${TOKEN}',
+    'Bearer ${{ secrets.TOKEN }}',
+  ])('does not report a well-formed or fully env-supplied Authorization: %j', async (value) => {
+    expect(await checkMcpSecurity(authConfig(value), '/project')).toEqual([]);
+  });
 
   it('anchors the empty-credential finding on the header line of real source', async () => {
     const config = parsed({
@@ -1043,9 +1125,11 @@ describe('checkMcpSecurity', () => {
       },
     });
     const issues = await checkMcpSecurity(config, '/project');
-    const fixes = issues.map((i) => i.fix!);
+    expect(issues).toHaveLength(3);
+    // The heuristic-only API_KEY hit is reported without a fix.
+    const fixes = issues.flatMap((i) => (i.fix ? [i.fix] : []));
     expect(fixes.map((f) => f.newText).sort()).toEqual(
-      ['${API_KEY}', '${GITHUB_TOKEN}', '${GITHUB_TOKEN_2}'].sort(),
+      ['${GITHUB_TOKEN}', '${GITHUB_TOKEN_2}'].sort(),
     );
     const lines = config.content.split('\n');
     for (const f of fixes) {
@@ -1076,7 +1160,7 @@ describe('checkMcpSecurity', () => {
     expect(issue.fix!.newText).toBe('${env:_1PASSWORD_TOKEN}');
   });
 
-  it('replaces only the literal residue, keeping a neighbouring ${VAR} (header, env, bearer)', async () => {
+  it('replaces only the literal residue, keeping a neighbouring ${VAR} (bearer); heuristic hits get no fix', async () => {
     const config = parsed(
       {
         mcpServers: {
@@ -1093,14 +1177,11 @@ describe('checkMcpSecurity', () => {
       '.cursor/mcp.json',
     );
     const issues = await checkMcpSecurity(config, '/project');
-    const oldTexts = issues.map((i) => i.fix?.oldText).sort();
-    expect(oldTexts).toEqual(
-      [
-        'Pq1Wo2Ei3Ru4Ty5Yu6Io7Pa8Sd9Fg0Hj',
-        'Zq8vT3kLm9Wp2Xr7Yn4Bc6Df1Gh5Jk0QQ',
-        'aVeryLongBase64EncodedStringThatLooksLikeASecret123456',
-      ].sort(),
-    );
+    expect(issues).toHaveLength(3);
+    // The X-Api-Key and API_KEY values match no known format: reported, but
+    // only the Authorization credential (a secret by position) is rewritten.
+    const oldTexts = issues.flatMap((i) => (i.fix ? [i.fix.oldText] : []));
+    expect(oldTexts).toEqual(['Zq8vT3kLm9Wp2Xr7Yn4Bc6Df1Gh5Jk0QQ']);
   });
 
   it('reports but does not fix a value whose literal is split around a ${VAR}', async () => {
@@ -1177,5 +1258,121 @@ describe('checkMcpSecurity', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // --- key-shape gate on the high-entropy heuristic ---
+
+  it.each([
+    ['AUTH_MODE', 'oauth-client-credentials'],
+    ['SESSION_BACKEND', 'persistent-redis-cluster'],
+    ['SESSION_BACKEND', 'persistent-redis-cluster-v2'],
+    ['TOKEN_STRATEGY', 'RefreshTokenRotationEnabled'],
+  ])('does not flag the config word %s=%j as a hardcoded key', async (envName, value) => {
+    const config = makeConfig({
+      servers: [
+        {
+          name: 'svc',
+          transport: 'stdio',
+          command: 'npx',
+          env: { [envName]: value },
+          line: 3,
+          raw: {},
+        },
+      ],
+    });
+    expect(await checkMcpSecurity(config, '/project')).toEqual([]);
+  });
+
+  it('does not flag a word-list value under a secret-named header', async () => {
+    const config = makeConfig({
+      servers: [
+        {
+          name: 'api',
+          transport: 'http',
+          url: 'https://api.example.com/mcp',
+          headers: { 'X-Auth-Mode': 'oauth-client-credentials' },
+          line: 3,
+          raw: {},
+        },
+      ],
+    });
+    expect(await checkMcpSecurity(config, '/project')).toEqual([]);
+  });
+
+  it('still flags a hex key under a secret name, without a fix', async () => {
+    const config = parsed({
+      mcpServers: {
+        svc: { command: 'npx', env: { API_KEY: '3f9a0c2b7e1d4f6a8b0c2d4e6f8a0b1c' } },
+      },
+    });
+    const issues = await checkMcpSecurity(config, '/project');
+    expect(issues.map((i) => i.ruleId)).toEqual(['mcp-security/hardcoded-api-key']);
+    expect(issues[0].fix).toBeUndefined();
+  });
+
+  // --- http-no-tls with env refs ---
+
+  function urlConfig(url: string): ParsedMcpConfig {
+    return makeConfig({
+      isGitTracked: false,
+      servers: [{ name: 'u', transport: 'http', url, line: 3, raw: {} }],
+    });
+  }
+
+  it.each([
+    'http://api.example.com/mcp?workspace=${WS}',
+    'http://api.example.com/${TENANT}/mcp',
+    'http://api.example.com/mcp#${FRAG}',
+  ])('flags http-no-tls when the env ref is only in the path/query: %s', async (url) => {
+    const issues = await checkMcpSecurity(urlConfig(url), '/project');
+    expect(issues.map((i) => i.ruleId)).toEqual(['mcp-security/http-no-tls']);
+  });
+
+  it.each([
+    'http://${HOST}/mcp',
+    'http://api.${DOMAIN}/mcp',
+    'http://${HOST}:8080/mcp?x=${Y}',
+    '${PROTO}://api.example.com/mcp',
+    '${BASE_URL}/mcp',
+  ])('skips http-no-tls when the env ref decides the scheme or host: %s', async (url) => {
+    expect(await checkMcpSecurity(urlConfig(url), '/project')).toEqual([]);
+  });
+
+  // --- the shared secret-format list ---
+
+  it.each([
+    ['npm', `npm_${'a1B2c3D4e5F6'.repeat(3)}`],
+    ['Google', `AIza${'SyA1234567890abcdefghijklmnopqrstuv'.slice(0, 35)}`],
+    ['Stripe live', `sk_live_${'abcdefghijklmnopqrstuvwx'}`],
+    ['GitHub ghs_', `ghs_${'abcdefghijklmnopqrstuvwxyz0123456789'}`],
+    ['GitHub gho_', `gho_${'abcdefghijklmnopqrstuvwxyz0123456789'}`],
+    ['GitHub ghr_', `ghr_${'abcdefghijklmnopqrstuvwxyz0123456789'}`],
+    ['AWS STS', `ASIA${'IOSFODNN7ZTEMABC'}`],
+    ['GitLab', `glpat-${'Ab1Cd2Ef3Gh4Ij5Kl6Mn'}`],
+    ['Square', `sq0atp-${'Ab1Cd2Ef3Gh4Ij5Kl6Mn7o'}`],
+    ['age', `AGE-SECRET-KEY-1${'QQ2RR3SS4TT5UU6VV7WW8XX9YY0ZZ'.repeat(2)}`],
+    ['OpenAI service account', `sk-svcacct-${'AbCdEf12GhIjKl34MnOpQr56'}`],
+  ])('flags a %s key under a non-secret env name, with a fix', async (_label, key) => {
+    const config = parsed({ mcpServers: { svc: { command: 'npx', env: { VALUE: key } } } });
+    const issues = await checkMcpSecurity(config, '/project');
+    expect(issues.map((i) => i.ruleId)).toEqual(['mcp-security/hardcoded-api-key']);
+    expect(issues[0].fix?.oldText).toBe(key);
+  });
+
+  it('does not treat a kebab-case sk- name with a digit as a key', async () => {
+    const config = makeConfig({
+      servers: [
+        {
+          name: 'svc',
+          transport: 'stdio',
+          command: 'npx',
+          env: { CHANNEL: 'sk-canary-deployment-2026' },
+          args: ['--profile', 'sk-learn-compatible-v2-estimator'],
+          line: 3,
+          raw: {},
+        },
+      ],
+    });
+    expect(await checkMcpSecurity(config, '/project')).toEqual([]);
   });
 });

@@ -1,5 +1,6 @@
 import type { ParsedContextFile, LintIssue } from '../types.js';
 import { classifyLines } from '../../utils/markdown.js';
+import { SECRET_FORMATS, secretFormat, type SecretFormat } from '../secret-patterns.js';
 
 /**
  * Content-secret detection for context files (CLAUDE.md / AGENTS.md /
@@ -20,164 +21,40 @@ import { classifyLines } from '../../utils/markdown.js';
  * + ellipsis at most.
  */
 
-interface SecretPattern {
+interface SecretPattern extends SecretFormat {
   /** Stable label slugged into ruleId. */
   ruleSlug: string;
   /** Human-readable name for the message field. */
   label: string;
-  /** The regex. Must use `\b` boundaries on alphanumeric tails. */
-  regex: RegExp;
-  /**
-   * Extra test a match must pass, for formats whose prefix and body class also
-   * fit ordinary identifiers (`sk-learn-compatible-estimator-api`). Applied by
-   * both detection and redaction.
-   */
-  accept?: (match: string) => boolean;
-  /**
-   * Set when the prefix plus a short body also occurs in ordinary text
-   * (`sk-dashboard`, `$npm_lifecycle_event`, `ASIAPACIFIC...`). Redaction,
-   * which lowers the body floor, then rewrites a sub-floor match only when
-   * this says it looks random (see shouldRedact).
-   */
-  shortLooksRandom?: (match: string) => boolean;
 }
 
-/** A random key tail has an uppercase letter or a digit; a kebab name has neither. */
-function hasUpperOrDigit(match: string): boolean {
-  return /[A-Z0-9]/.test(match.replace(/^sk-/, ''));
-}
-
-/** Changes between uppercase, lowercase and digit runs (`AbC1` has 3). */
-function classTransitions(s: string): number {
-  const cls = (c: string) =>
-    /[A-Z]/.test(c) ? 'u' : /[a-z]/.test(c) ? 'l' : /\d/.test(c) ? 'd' : 'o';
-  let n = 0;
-  for (let i = 1; i < s.length; i++) if (cls(s[i]) !== cls(s[i - 1])) n++;
-  return n;
-}
-
-/**
- * A cut-short sk- key: some `-`/`_`-separated segment of the body is 8+ chars
- * that switch character class at least 3 times (`AbCdEf12`). Hyphenated words
- * with a version tag (`sk-learn-v2-compat`, `sk-2024-roadmap-v3`) have no such
- * segment.
- */
-function skShortLooksRandom(match: string): boolean {
-  return match
-    .replace(/^sk-/, '')
-    .split(/[-_]/)
-    .some((seg) => seg.length >= 8 && classTransitions(seg) >= 3);
-}
-
-/**
- * A cut-short ASIA key: its uppercase/digit body interleaves digits with
- * letters (`IOSFODNN7Z`), not just a leading or trailing number
- * (`ASIA2025SUMMIT`, `ASIAPACIFIC2`).
- */
-function asiaShortLooksRandom(match: string): boolean {
-  return classTransitions(match.slice(4)) >= 2;
-}
-
-/** A cut-short npm token carries a digit; `$npm_lifecycle_event` does not. */
-function npmShortLooksRandom(match: string): boolean {
-  return /\d/.test(match.slice(4));
-}
-
-// Formats last reviewed 2026-11-22 against the vendors' published token
-// shapes (AWS, GitHub, Anthropic, OpenAI, npm, Slack, Google, Stripe). Refresh
-// when a vendor announces a new prefix or length, and add a positive test plus
-// a redactSecrets SAMPLES entry for every pattern added here.
+// The formats this check reports, drawn from the shared list (secret-patterns.ts)
+// so detection here, in mcp-security, and in redaction cannot drift. The rest
+// of SECRET_FORMATS (GitLab, Square, age, JWT) are still redacted by
+// redactSecrets but not reported in context files.
 const PATTERNS: SecretPattern[] = [
-  // AWS access key (long-lived) -- AKIA prefix + 16 uppercase alphanum chars.
+  { ...secretFormat('aws-akia'), ruleSlug: 'aws-access-key', label: 'AWS access key' },
+  { ...secretFormat('aws-asia'), ruleSlug: 'aws-access-key', label: 'AWS access key' },
   {
-    ruleSlug: 'aws-access-key',
-    label: 'AWS access key',
-    regex: /\bAKIA[0-9A-Z]{16}\b/g,
-  },
-  // AWS STS temporary access key -- ASIA prefix.
-  {
-    ruleSlug: 'aws-access-key',
-    label: 'AWS access key',
-    regex: /\bASIA[0-9A-Z]{16}\b/g,
-    shortLooksRandom: asiaShortLooksRandom,
-  },
-  // GitHub classic PAT.
-  {
+    ...secretFormat('github-ghp'),
     ruleSlug: 'github-pat',
     label: 'GitHub personal access token',
-    regex: /\bghp_[A-Za-z0-9]{36,}\b/g,
   },
-  // GitHub fine-grained PAT.
   {
+    ...secretFormat('github-fine-grained'),
     ruleSlug: 'github-pat',
     label: 'GitHub personal access token',
-    regex: /\bgithub_pat_[A-Za-z0-9_]{82,}\b/g,
   },
-  // GitHub server-to-server / OAuth / user / refresh tokens.
-  {
-    ruleSlug: 'github-pat',
-    label: 'GitHub token',
-    regex: /\bghs_[A-Za-z0-9]{36,}\b/g,
-  },
-  {
-    ruleSlug: 'github-pat',
-    label: 'GitHub token',
-    regex: /\bgho_[A-Za-z0-9]{36,}\b/g,
-  },
-  {
-    ruleSlug: 'github-pat',
-    label: 'GitHub token',
-    regex: /\bghu_[A-Za-z0-9]{36,}\b/g,
-  },
-  {
-    ruleSlug: 'github-pat',
-    label: 'GitHub token',
-    regex: /\bghr_[A-Za-z0-9]{36,}\b/g,
-  },
-  // Anthropic API keys.
-  {
-    ruleSlug: 'anthropic-key',
-    label: 'Anthropic API key',
-    regex: /\bsk-ant-[A-Za-z0-9\-_]{20,}\b/g,
-    accept: hasUpperOrDigit,
-    shortLooksRandom: skShortLooksRandom,
-  },
-  // OpenAI API keys (project-scoped or classic). Match sk- or sk-proj- with at
-  // least 20 random chars to avoid catching `sk-...` ellipses in docs. The
-  // tail must carry an uppercase letter or a digit: an all-lowercase
-  // hyphenated run (`sk-learn-compatible-estimator-api`) is a name, not a key.
-  {
-    ruleSlug: 'openai-key',
-    label: 'OpenAI API key',
-    regex: /\bsk-(?:proj-)?[A-Za-z0-9_\-]{20,}\b/g,
-    accept: hasUpperOrDigit,
-    shortLooksRandom: skShortLooksRandom,
-  },
-  // npm automation tokens.
-  {
-    ruleSlug: 'npm-token',
-    label: 'npm token',
-    regex: /\bnpm_[A-Za-z0-9]{36,}\b/g,
-    shortLooksRandom: npmShortLooksRandom,
-  },
-  // Slack tokens (bot, user, app, admin, refresh).
-  {
-    ruleSlug: 'slack-token',
-    label: 'Slack token',
-    regex: /\bxox[bpoasr]-[A-Za-z0-9\-]{10,}\b/g,
-  },
-  // Google API keys.
-  {
-    ruleSlug: 'google-api-key',
-    label: 'Google API key',
-    regex: /\bAIza[0-9A-Za-z\-_]{35}\b/g,
-  },
-  // Stripe live secret keys.
-  {
-    ruleSlug: 'stripe-secret',
-    label: 'Stripe live secret key',
-    regex: /\bsk_live_[0-9a-zA-Z]{24,}\b/g,
-  },
+  { ...secretFormat('github-ghs'), ruleSlug: 'github-pat', label: 'GitHub token' },
+  { ...secretFormat('github-gho'), ruleSlug: 'github-pat', label: 'GitHub token' },
+  { ...secretFormat('github-ghu'), ruleSlug: 'github-pat', label: 'GitHub token' },
+  { ...secretFormat('github-ghr'), ruleSlug: 'github-pat', label: 'GitHub token' },
+  { ...secretFormat('anthropic'), ruleSlug: 'anthropic-key', label: 'Anthropic API key' },
+  { ...secretFormat('openai'), ruleSlug: 'openai-key', label: 'OpenAI API key' },
+  { ...secretFormat('npm'), ruleSlug: 'npm-token', label: 'npm token' },
+  { ...secretFormat('slack'), ruleSlug: 'slack-token', label: 'Slack token' },
+  { ...secretFormat('google'), ruleSlug: 'google-api-key', label: 'Google API key' },
+  { ...secretFormat('stripe-live'), ruleSlug: 'stripe-secret', label: 'Stripe live secret key' },
 ];
 
 // Private key header is line-based, not bounded -- handle separately so the
@@ -321,33 +198,39 @@ function redactedPrefix(value: string): string {
 const REDACT_MIN_BODY = 8;
 
 /**
- * One alternation of every PATTERNS regex, rewritten for redaction: each
- * alternative is a capture group (so the replacer knows which pattern hit),
- * the trailing `\b` is dropped and the final quantifier's floor lowered to
- * REDACT_MIN_BODY. Without a trailing assertion each attempt either takes the
- * whole greedy run or fails within REDACT_MIN_BODY chars, so the global
- * replace is linear in the input. The guards run in the replacer on a match
- * already consumed, so they add no backtracking. Anthropic precedes OpenAI in
- * PATTERNS, so `sk-ant-` keys take the more specific alternative.
+ * One alternation of every SECRET_FORMATS regex (not just the formats this
+ * check reports: output must never carry any known token), rewritten for
+ * redaction: each alternative is a capture group (so the replacer knows which
+ * format hit), the trailing `\b` is dropped and the final quantifier's floor
+ * lowered to REDACT_MIN_BODY. Without a trailing assertion each attempt either
+ * takes the whole greedy run or fails within REDACT_MIN_BODY chars, so the
+ * global replace is linear in the input; a format whose derived form would
+ * backtrack supplies its own redactSource. The guards run in the replacer on
+ * a match already consumed, so they add no backtracking. Anthropic precedes
+ * OpenAI in SECRET_FORMATS, so `sk-ant-` keys take the more specific
+ * alternative.
  */
 const REDACTION_REGEX = new RegExp(
-  PATTERNS.map(
-    ({ regex }) =>
-      `(${regex.source
-        .replace(/\\b$/, '')
-        .replace(
-          /\{(\d+)(?:,\d*)?\}$/,
-          (_m, n: string) => `{${Math.min(Number(n), REDACT_MIN_BODY)},}`,
-        )})`,
+  SECRET_FORMATS.map(
+    ({ regex, redactSource }) =>
+      `(${
+        redactSource ??
+        regex.source
+          .replace(/\\b$/, '')
+          .replace(
+            /\{(\d+)(?:,\d*)?\}$/,
+            (_m, n: string) => `{${Math.min(Number(n), REDACT_MIN_BODY)},}`,
+          )
+      })`,
   ).join('|'),
   'g',
 );
 
-/** Each pattern's detection regex anchored to a whole string. */
-const FULL_MATCH = PATTERNS.map((p) => new RegExp(`^(?:${p.regex.source})$`));
+/** Each format's detection regex anchored to a whole string. */
+const FULL_MATCH = SECRET_FORMATS.map((p) => new RegExp(`^(?:${p.regex.source})$`));
 
 /**
- * Should a redaction-regex match of PATTERNS[index] be rewritten? A match with
+ * Should a redaction-regex match of SECRET_FORMATS[index] be rewritten? A match with
  * the full detection shape always is (checkContentSecrets reports it, so no
  * other output may carry it), whatever follows it. Unguarded formats always
  * are too: their prefixes (ghp_, AKIA, xoxb-, ...) do not occur in prose. A
@@ -358,7 +241,7 @@ const FULL_MATCH = PATTERNS.map((p) => new RegExp(`^(?:${p.regex.source})$`));
  * `$npm_lifecycle_event`, `sk-learn-v2-compat` and `ASIA2025SUMMIT` are not.
  */
 function shouldRedact(index: number, match: string, next: string): boolean {
-  const pattern = PATTERNS[index];
+  const pattern = SECRET_FORMATS[index];
   if (pattern.accept && !pattern.accept(match)) return false;
   if (FULL_MATCH[index].test(match)) return true;
   if (!pattern.shortLooksRandom) return true;
@@ -381,8 +264,8 @@ function shouldRedact(index: number, match: string, next: string): boolean {
 export function redactSecrets(text: string): string {
   return text.replace(REDACTION_REGEX, (m: string, ...rest: unknown[]) => {
     // rest is [group 1 .. group N, offset, input]: exactly one group is set.
-    const index = rest.findIndex((g, i) => i < PATTERNS.length && g !== undefined);
-    const offset = rest[PATTERNS.length] as number;
+    const index = rest.findIndex((g, i) => i < SECRET_FORMATS.length && g !== undefined);
+    const offset = rest[SECRET_FORMATS.length] as number;
     const next = text.slice(offset + m.length, offset + m.length + 2);
     return shouldRedact(index, m, next) ? redactedPrefix(m) : m;
   });
