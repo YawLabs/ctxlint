@@ -294,13 +294,16 @@ describe('checkMcpSchema', () => {
       });
       const issues = await checkMcpSchema(config, '/project');
       const bad = issues.filter((i) => i.message.includes('must be an object'));
+      // Its own rule: unknown-transport is about a classifiable-but-wrong
+      // object, and suppressing it must not silence non-object entries.
+      expect(bad.every((i) => i.ruleId === 'mcp-schema/server-not-object')).toBe(true);
       expect(bad.map((i) => [i.message, i.line])).toEqual([
         ['Server "bad" must be an object, not a string — the client ignores this entry', 6],
         ['Server "nul" must be an object, not null — the client ignores this entry', 7],
       ]);
       // A config whose only entries are invalid is not "empty".
       const onlyBad = await checkMcpSchema(parse({ mcpServers: { bad: 1 } }), '/project');
-      expect(onlyBad.map((i) => i.ruleId)).toEqual(['mcp-schema/unknown-transport']);
+      expect(onlyBad.map((i) => i.ruleId)).toEqual(['mcp-schema/server-not-object']);
     });
 
     it('does not require a top-level mcpServers in ~/.claude.json with per-project servers', async () => {

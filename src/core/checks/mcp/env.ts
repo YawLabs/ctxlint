@@ -55,6 +55,12 @@ const CLIENT_BUILTIN_VARS: Partial<Record<McpClient, ReadonlySet<string>>> = {
   ]),
 };
 
+const CLIENT_NAMES: Partial<Record<McpClient, string>> = {
+  'claude-desktop': 'Claude Desktop',
+  cline: 'Cline',
+  amazonq: 'Amazon Q',
+};
+
 function isBuiltin(client: McpClient, name: string): boolean {
   return CLIENT_BUILTIN_VARS[client]?.has(name) ?? false;
 }
@@ -223,10 +229,37 @@ export async function checkMcpEnv(
       }
     }
 
+    // not-interpolated: clients with no env-reference syntax at all
+    // (formatEnvRef returns null; Continue resolves its own secrets syntax)
+    // hand `${VAR}` to the server as literal text. That holds whether or not
+    // VAR is exported here, so it is reported regardless of process.env, and
+    // a `:-default` does not help either. One finding per server and variable.
+    const literalClient = config.client !== 'continue' && formatEnvRef(config.client, 'X') === null;
+    const reported = new Set<string>();
+    if (literalClient) {
+      for (const { value } of allValues) {
+        for (const ref of extractEnvVarRefs(value)) {
+          if (reported.has(ref.varName)) continue;
+          reported.add(ref.varName);
+          const clientName = CLIENT_NAMES[config.client] ?? config.client;
+          issues.push({
+            severity: 'warning',
+            check: 'mcp-env',
+            ruleId: 'mcp-env/not-interpolated',
+            line: server.line,
+            message: `Server "${server.name}": ${clientName} does not expand environment variable references — "${ref.fullMatch}" is passed to the server literally`,
+            suggestion: `Put the value itself in the config (keep the file out of version control), or launch the server through a wrapper that reads ${ref.varName} from the environment`,
+          });
+        }
+      }
+    }
+
     // unset-variable: check if referenced env vars are set.
     // Skip for Continue — its ${{ secrets.VAR }} refs resolve from Continue's
     // own secrets store (Hub / local .env), not this shell's process.env, so
-    // every correct Continue config would false-positive here.
+    // every correct Continue config would false-positive here. Skip for the
+    // clients that never interpolate: not-interpolated above covers them, and
+    // exporting the variable would not help.
     //
     // NOTE (host-state-dependent, intentional): this tests `ref.varName in
     // process.env` of the machine running the linter, so a project .mcp.json
@@ -236,15 +269,18 @@ export async function checkMcpEnv(
     // command, args, headers via collectAllStringValues), so a ${VAR} embedded
     // in a url or command is treated as an env reference too. Both are
     // deliberate. A ${VAR:-default} is satisfied by its default, and a
-    // client's built-in variable is not an env var at all.
-    if (config.client !== 'continue') {
+    // client's built-in variable is not an env var at all. One finding per
+    // server and variable, however many values reference it.
+    if (config.client !== 'continue' && !literalClient) {
       for (const { value } of allValues) {
         for (const ref of extractEnvVarRefs(value)) {
           if (ref.hasDefault) continue;
           if (!ref.fullMatch.startsWith('${env:') && isBuiltin(config.client, ref.varName)) {
             continue;
           }
+          if (reported.has(ref.varName)) continue;
           if (!(ref.varName in process.env)) {
+            reported.add(ref.varName);
             issues.push({
               severity: 'info',
               check: 'mcp-env',

@@ -4,7 +4,8 @@
  *
  * Why hand-rolled instead of ajv: ctxlint bundles to a single zero-runtime-dep
  * file (see build.mjs). The catalog schema uses only a small, fixed subset of
- * JSON Schema draft 2020-12 (type, required, enum, pattern, minLength,
+ * JSON Schema draft 2020-12 (type (a name or an array of names), required,
+ * enum, pattern (compiled with the u flag), minLength,
  * minItems, properties, items, format ("uri"), $ref into $defs, and
  * additionalProperties as a boolean or a schema). Interpreting that subset is
  * ~100 lines and avoids pulling ajv (+ its deps) into the dependency graph for
@@ -22,7 +23,7 @@ import { REPO_ROOT, CATALOG_SCHEMA, type CatalogMeta } from './catalog-meta.js';
 
 type Json = unknown;
 interface SchemaNode {
-  type?: string;
+  type?: string | string[];
   required?: string[];
   enum?: Json[];
   pattern?: string;
@@ -73,6 +74,22 @@ export const SUPPORTED_SCHEMA_KEYWORDS: ReadonlySet<string> = new Set([
 /** The only `format` value the validator implements. */
 const SUPPORTED_FORMATS: ReadonlySet<string> = new Set(['uri']);
 
+/** JSON Schema's primitive type names, the values `type` may hold. */
+const JSON_TYPES: ReadonlySet<string> = new Set([
+  'string',
+  'number',
+  'integer',
+  'boolean',
+  'object',
+  'array',
+  'null',
+]);
+
+/** A `type` keyword as a list: `"string"` and `["string", "null"]` both work. */
+function typeList(type: string | string[]): string[] {
+  return Array.isArray(type) ? type : [type];
+}
+
 /**
  * Every keyword used anywhere in `schema`, walking the subschema positions
  * this validator knows (properties values, items, $defs values and a schema
@@ -107,6 +124,24 @@ export function checkSchemaKeywords(schema: SchemaNode): void {
   const walkFormats = (node: SchemaNode) => {
     if (node.format !== undefined && !SUPPORTED_FORMATS.has(node.format)) {
       throw new Error(`Unsupported JSON Schema format: ${node.format}`);
+    }
+    // `type` is a type name or a non-empty array of them; anything else
+    // (a typo'd name, an empty array, a number) would make validateNode
+    // reject every value or none, so it fails here instead.
+    if (node.type !== undefined) {
+      const types: unknown[] = Array.isArray(node.type) ? node.type : [node.type];
+      if (types.length === 0 || types.some((t) => typeof t !== 'string' || !JSON_TYPES.has(t))) {
+        throw new Error(`Unsupported JSON Schema type: ${JSON.stringify(node.type)}`);
+      }
+    }
+    // Compiled with the u flag in validateNode (JSON Schema patterns are
+    // ECMA-262 Unicode regexes); one that does not compile fails here.
+    if (node.pattern !== undefined) {
+      try {
+        new RegExp(node.pattern, 'u');
+      } catch {
+        throw new Error(`Invalid JSON Schema pattern: ${node.pattern}`);
+      }
     }
     for (const sub of Object.values(node.properties ?? {})) walkFormats(sub);
     for (const sub of Object.values(node.$defs ?? {})) walkFormats(sub);
@@ -161,13 +196,17 @@ function validateNode(
 
   if (node.type) {
     const actual = typeOf(value);
+    const types = typeList(node.type);
     // JSON Schema "integer" is a distinct type that `typeof` can't produce;
-    // accept any JS number for it. (The catalog schema doesn't currently use
-    // "integer", but the accommodation matches what a schema author would
-    // expect if it ever does.)
-    const ok = node.type === actual || (node.type === 'integer' && actual === 'number');
+    // accept any integral JS number for it. (The catalog schema doesn't
+    // currently use "integer", but the accommodation matches what a schema
+    // author would expect if it ever does.) An array `type` accepts a value
+    // matching any of its entries.
+    const ok = types.some(
+      (t) => t === actual || (t === 'integer' && actual === 'number' && Number.isInteger(value)),
+    );
     if (!ok) {
-      errors.push({ path: loc, message: `expected type ${node.type}, got ${actual}` });
+      errors.push({ path: loc, message: `expected type ${types.join(' | ')}, got ${actual}` });
       return; // further checks assume the type held
     }
   }
@@ -176,7 +215,7 @@ function validateNode(
     if (node.minLength !== undefined && value.length < node.minLength) {
       errors.push({ path: loc, message: `string shorter than minLength ${node.minLength}` });
     }
-    if (node.pattern && !new RegExp(node.pattern).test(value)) {
+    if (node.pattern && !new RegExp(node.pattern, 'u').test(value)) {
       errors.push({ path: loc, message: `string does not match pattern ${node.pattern}` });
     }
     if (node.enum && !node.enum.includes(value)) {

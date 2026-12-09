@@ -119,6 +119,8 @@ function checkMissingFromClient(configs: ParsedMcpConfig[]): LintIssue[] {
           check: 'mcp-consistency',
           ruleId: 'mcp-consistency/missing-from-client',
           line: primaryServer.line,
+          // Reported in the synthetic (mcp) result: name the file the line is in.
+          file: primary.relativePath,
           message: `Server "${primaryServer.name}" is in .mcp.json but missing from ${other.relativePath}`,
         });
       }
@@ -176,12 +178,19 @@ function checkSingleFileIssues(configs: ParsedMcpConfig[]): LintIssue[] {
 // ${env:K} (Cursor/Windsurf), ${{ secrets.K }} (Continue) and ${K} / ${K:-default}
 // (Claude Code) all collapse to ${K}. The default is dropped because the other
 // syntaxes cannot express one -- mcp-env's own fix drops it the same way.
-function normalizeEnvRefs(value: string | undefined): string | undefined {
+// keepDefault leaves ${K:-default} alone: mcp-redundancy compares two Claude
+// Code scopes, which both honour the default, so differing defaults differ.
+export function normalizeEnvRefs(
+  value: string | undefined,
+  opts: { keepDefault?: boolean } = {},
+): string | undefined {
   if (value === undefined) return undefined;
-  return value
+  const syntax = value
     .replace(/\$\{\{\s*secrets\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g, '${$1}')
-    .replace(/\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g, '${$1}')
-    .replace(/\$\{([A-Za-z_][A-Za-z0-9_]*):-[^}]*\}/g, '${$1}');
+    .replace(/\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g, '${$1}');
+  return opts.keepDefault
+    ? syntax
+    : syntax.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*):-[^}]*\}/g, '${$1}');
 }
 
 function comparisonKey(entry: { command?: string; url?: string; args?: string[] }): string {

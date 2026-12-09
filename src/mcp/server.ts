@@ -16,7 +16,7 @@ import { redactResultForOutput } from '../core/reporter.js';
 import { loadConfig } from '../core/config.js';
 import { fileExists, isDirectory, isOutsideRelative, resetPackageJsonCache } from '../utils/fs.js';
 import { findRenames } from '../utils/git.js';
-import { freeEncoder, keepEncoderAlive } from '../utils/tokens.js';
+import { freeEncoder, keepEncoderAlive, tokenizerName } from '../utils/tokens.js';
 import { resetGit } from '../utils/git.js';
 import { resetPathsCache } from '../core/checks/paths.js';
 import { clearTranscriptCache } from '../core/transcript.js';
@@ -27,6 +27,7 @@ import type {
   SessionCheckName,
   SkillCheckName,
 } from '../core/types.js';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { VERSION } from '../version.js';
 import { INSTRUCTIONS } from './instructions.js';
@@ -129,7 +130,13 @@ function validateFilePathInput(rawPath: string): void {
 // Resolve `filePath` against `root` and reject if the result escapes the
 // project root. Handles `..`-traversal, absolute paths outside root, and
 // (on Windows) drive-letter switches. Returns the resolved absolute path.
-function resolveWithinRoot(filePath: string, root: string): string {
+//
+// The lexical test alone lets a symlink (or junction) inside the root that
+// points outside it answer existence questions about the outside tree, so
+// the deepest existing part of the path is also checked after resolving
+// links. A path whose existing part stays inside the root is accepted even
+// when its tail does not exist (validate_path then reports exists: false).
+export function resolveWithinRoot(filePath: string, root: string): string {
   const resolvedRoot = path.resolve(root);
   const resolved = path.resolve(resolvedRoot, filePath);
   const rel = path.relative(resolvedRoot, resolved);
@@ -139,7 +146,49 @@ function resolveWithinRoot(filePath: string, root: string): string {
   if (isOutsideRelative(rel)) {
     throw new Error('path escapes the project root');
   }
+  const realRoot = realpathOrNull(resolvedRoot);
+  const realExisting = realpathOfDeepestExisting(resolved, resolvedRoot);
+  if (realRoot && realExisting && isOutsideRelative(path.relative(realRoot, realExisting))) {
+    throw new Error('path escapes the project root');
+  }
   return resolved;
+}
+
+function realpathOrNull(p: string): string | null {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * realpath of `p`, or of its deepest ancestor that resolves (a missing tail,
+ * or a dangling link, does not resolve), stopping at `root`. Null when
+ * nothing below the root resolves.
+ */
+function realpathOfDeepestExisting(p: string, root: string): string | null {
+  let current = p;
+  for (;;) {
+    const real = realpathOrNull(current);
+    if (real) return real;
+    if (current === root) return null;
+    const parent = path.dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+
+/**
+ * The context-file discovery options a project's .ctxlintrc asks for, shared
+ * by every tool that scans context files so the token report counts exactly
+ * the files an audit would (the CLI passes the same two settings).
+ */
+export function contextScanOptions(config: ReturnType<typeof loadConfig>): {
+  exclude?: string[];
+  extraPatterns?: string[];
+} {
+  return { exclude: config?.exclude, extraPatterns: config?.contextFiles };
 }
 
 /**
@@ -233,7 +282,7 @@ server.tool(
       const activeChecks = checks?.length ? (checks as CheckName[]) : ALL_CHECKS;
       const config = safeLoadConfig(root);
       const result = await runAudit(root, activeChecks, {
-        exclude: config?.exclude,
+        ...contextScanOptions(config),
         ignoreRules: config?.ignoreRules,
       });
       return { content: [{ type: 'text' as const, text: auditText(result) }] };
@@ -323,7 +372,9 @@ server.tool(
   async ({ projectPath }) => {
     try {
       const root = validateProjectPath(projectPath);
-      const discovered = await scanForContextFiles(root);
+      // The same discovery the audit tools use (.ctxlintrc exclude and
+      // contextFiles), or totalTokens below would not be an audit's total.
+      const discovered = await scanForContextFiles(root, contextScanOptions(safeLoadConfig(root)));
       const parsed = discovered.map((f) => parseContextFile(f));
 
       const files = parsed.map((f) => ({
@@ -350,7 +401,14 @@ server.tool(
           {
             type: 'text' as const,
             text: JSON.stringify(
-              { files, totalTokens, note: 'Token counts use GPT-4 cl100k_base tokenizer' },
+              {
+                files,
+                totalTokens,
+                note:
+                  tokenizerName() === 'cl100k_base'
+                    ? 'Token counts use GPT-4 cl100k_base tokenizer'
+                    : 'Token counts are estimates (~4 chars per token; dense scripts per codepoint)',
+              },
               null,
               2,
             ),
@@ -403,7 +461,7 @@ server.tool(
       const activeChecks = checks?.length ? (checks as CheckName[]) : ALL_CHECKS;
       const config = safeLoadConfig(root);
       const result = await runAudit(root, activeChecks, {
-        exclude: config?.exclude,
+        ...contextScanOptions(config),
         ignoreRules: config?.ignoreRules,
       });
       const fixSummary = applyFixes(result, { quiet: true, dryRun: dryRun ?? false });
@@ -421,7 +479,7 @@ server.tool(
         resetPathsCache();
         resetPackageJsonCache();
         const postFix = await runAudit(root, activeChecks, {
-          exclude: config?.exclude,
+          ...contextScanOptions(config),
           ignoreRules: config?.ignoreRules,
         });
         remaining = postFix.summary;

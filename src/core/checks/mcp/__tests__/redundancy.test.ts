@@ -37,6 +37,63 @@ describe('checkMcpRedundancy', () => {
     const disabled = issues.find((i) => i.message.includes('disabled'));
     expect(disabled).toBeDefined();
     expect(disabled!.severity).toBe('info');
+    // Filed under the synthetic (mcp) result: the message must say which
+    // file line 3 is in.
+    expect(disabled!.message).toBe(
+      'Server "old-service" in .mcp.json is disabled — consider removing it if no longer needed',
+    );
+    expect(disabled!.file).toBe('.mcp.json');
+  });
+
+  it('treats ${K} and ${env:K} in env as the same reference across scopes', async () => {
+    const server = (env: Record<string, string>) => ({
+      name: 'api',
+      transport: 'stdio' as const,
+      command: 'npx',
+      args: ['-y', '@some/server', '--key=${API_KEY}'],
+      env,
+      line: 3,
+      raw: {},
+    });
+    const projectConfig = makeConfig({ servers: [server({ TOKEN: '${API_TOKEN}' })] });
+    const userCursor = makeConfig({
+      filePath: '/home/.cursor/mcp.json',
+      relativePath: '~/.cursor/mcp.json',
+      client: 'cursor',
+      scope: 'user',
+      servers: [
+        {
+          ...server({ TOKEN: '${env:API_TOKEN}' }),
+          args: ['-y', '@some/server', '--key=${env:API_KEY}'],
+        },
+      ],
+    });
+    const issues = await checkMcpRedundancy([projectConfig, userCursor]);
+    expect(issues.map((i) => i.ruleId)).toEqual(['mcp-redundancy/identical-across-scopes']);
+  });
+
+  it('keeps ${K:-default} defaults: scopes whose defaults differ are not identical', async () => {
+    const server = (env: Record<string, string>) => ({
+      name: 'api',
+      transport: 'stdio' as const,
+      command: 'npx',
+      args: ['-y', '@some/server'],
+      env,
+      line: 3,
+      raw: {},
+    });
+    const projectConfig = makeConfig({ servers: [server({ T: '${K:-dev}' })] });
+    const userConfig = makeConfig({
+      filePath: '/home/.claude.json',
+      relativePath: '~/.claude.json',
+      scope: 'user',
+      servers: [server({ T: '${K:-prod}' })],
+    });
+    expect(await checkMcpRedundancy([projectConfig, userConfig])).toEqual([]);
+    // Same default on both sides is still identical.
+    const sameDefault = makeConfig({ ...userConfig, servers: [server({ T: '${K:-dev}' })] });
+    const issues = await checkMcpRedundancy([projectConfig, sameDefault]);
+    expect(issues.map((i) => i.ruleId)).toEqual(['mcp-redundancy/identical-across-scopes']);
   });
 
   it('does not flag enabled servers', async () => {

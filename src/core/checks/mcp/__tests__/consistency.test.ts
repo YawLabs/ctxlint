@@ -154,6 +154,8 @@ describe('checkMcpConsistency', () => {
     );
     expect(missing).toBeDefined();
     expect(missing!.severity).toBe('info');
+    // The line is .mcp.json's; the finding sits in the synthetic (mcp) result.
+    expect(missing!.file).toBe('.mcp.json');
   });
 
   it('flags duplicate server name within a single file at the redefinition line', async () => {

@@ -530,3 +530,35 @@ describe('classifyGitTrackedError', () => {
     expect(classifyGitTrackedError('')).toBe('unknown');
   });
 });
+
+describe('client-specific root keys and transports', () => {
+  const parseAs = (obj: unknown, relativePath: string) =>
+    parseMcpContent(JSON.stringify(obj, null, 2), {
+      filePath: '/x/' + relativePath,
+      relativePath,
+      scope: 'project',
+    });
+
+  it('VS Code reads "servers" when a file has both root keys', () => {
+    const config = parseAs(
+      { mcpServers: { stray: { command: 'a' } }, servers: { real: { command: 'b' } } },
+      '.vscode/mcp.json',
+    );
+    expect(config.actualRootKey).toBe('servers');
+    expect(config.servers.map((s) => s.name)).toEqual(['real']);
+  });
+
+  it('other clients still prefer "mcpServers" when both exist', () => {
+    const config = parseAs(
+      { mcpServers: { real: { command: 'a' } }, servers: { other: { command: 'b' } } },
+      '.cursor/mcp.json',
+    );
+    expect(config.actualRootKey).toBe('mcpServers');
+  });
+
+  it('accepts Cline\'s "streamableHttp" type as http, only in Cline\'s file', () => {
+    const server = { mcpServers: { r: { type: 'streamableHttp', url: 'https://x.dev/mcp' } } };
+    expect(parseAs(server, 'cline_mcp_settings.json').servers[0].transport).toBe('http');
+    expect(parseAs(server, '.mcp.json').servers[0].transport).toBe('unknown');
+  });
+});

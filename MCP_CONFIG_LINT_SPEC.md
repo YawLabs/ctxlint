@@ -17,7 +17,7 @@ This specification defines a standard set of lint rules for validating MCP serve
 The specification includes:
 
 - A complete reference of MCP config file locations, formats, and client-specific behaviors
-- 30 lint rules organized into 8 categories with defined severities
+- 32 lint rules organized into 8 categories with defined severities
 - A machine-readable rule catalog ([`mcp-config-lint-rules.json`](./mcp-config-lint-rules.json))
 - Auto-fix definitions for rules that support automated correction
 
@@ -216,7 +216,7 @@ Without this wrapper, the subprocess fails to spawn. This is the most common Win
 
 ## 2. Lint Rules
 
-30 rules organized into 8 categories. Each rule has a unique ID, severity level, trigger condition, and message template.
+32 rules organized into 8 categories. Each rule has a unique ID, severity level, trigger condition, and message template.
 
 Severity levels:
 
@@ -228,17 +228,18 @@ Severity levels:
 
 Validates that the config file is well-formed JSON with the correct structure for its target client.
 
-| Rule ID                          | Severity | Trigger                                                                                                                                                                 | Message                                                                                                                                                                                                                                                                                             |
-| -------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mcp-schema/invalid-json`        | error    | File does not parse (JSONC for `.vscode/mcp.json`, strict JSON elsewhere)                                                                                               | `MCP config is not valid JSON: {errorCode} at line {line} column {column}`                                                                                                                                                                                                                          |
-| `mcp-schema/wrong-root-key`      | error    | Root key doesn't match expected key for the client                                                                                                                      | `{file} must use "{expected}" as root key, not "{actual}"`                                                                                                                                                                                                                                          |
-| `mcp-schema/missing-root-key`    | error    | No recognized top-level root key (`mcpServers` or `servers`); not reported for `~/.claude.json`                                                                         | `MCP config has no "{expected}" key`                                                                                                                                                                                                                                                                |
-| `mcp-schema/missing-command`     | error    | stdio server has no `command` field, or a `command` that is not a string                                                                                                | `Server "{name}" has no "command" field` (non-string: `Server "{name}": "command" must be a string, not {type}`)                                                                                                                                                                                    |
-| `mcp-schema/missing-url`         | error    | http/sse server has no `url` field                                                                                                                                      | `Server "{name}" has no "url" field`                                                                                                                                                                                                                                                                |
-| `mcp-schema/no-name-field`       | error    | A server entry's key (its name) is the empty string                                                                                                                     | `Server name cannot be empty`                                                                                                                                                                                                                                                                       |
-| `mcp-schema/unknown-transport`   | warning  | Transport cannot be classified: a `type` outside `stdio`/`http`/`sse`, a non-string `type`, or an entry with neither `command` nor `url`; or the entry is not an object | `Server "{name}" has unknown transport type "{type}"` (with no classifiable fields at all: `Server "{name}" has no recognizable transport — expected "command", "url", or a valid "type"`; for a non-object entry: `Server "{name}" must be an object, not {type} — the client ignores this entry`) |
-| `mcp-schema/ambiguous-transport` | warning  | Server has both `command` and `url` fields                                                                                                                              | `Server "{name}" has both "command" and "url" — transport is ambiguous`                                                                                                                                                                                                                             |
-| `mcp-schema/empty-servers`       | info     | A top-level root key exists but contains no server entries                                                                                                              | `MCP config has no server entries`                                                                                                                                                                                                                                                                  |
+| Rule ID                          | Severity | Trigger                                                                                                                                                                               | Message                                                                                                                                                                                    |
+| -------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `mcp-schema/invalid-json`        | error    | File does not parse (JSONC for `.vscode/mcp.json`, strict JSON elsewhere)                                                                                                             | `MCP config is not valid JSON: {errorCode} at line {line} column {column}`                                                                                                                 |
+| `mcp-schema/wrong-root-key`      | error    | Root key doesn't match expected key for the client                                                                                                                                    | `{file} must use "{expected}" as root key, not "{actual}"`                                                                                                                                 |
+| `mcp-schema/missing-root-key`    | error    | No recognized top-level root key (`mcpServers` or `servers`); not reported for `~/.claude.json`                                                                                       | `MCP config has no "{expected}" key`                                                                                                                                                       |
+| `mcp-schema/missing-command`     | error    | stdio server has no `command` field, or a `command` that is not a string                                                                                                              | `Server "{name}" has no "command" field` (non-string: `Server "{name}": "command" must be a string, not {type}`)                                                                           |
+| `mcp-schema/missing-url`         | error    | http/sse server has no `url` field                                                                                                                                                    | `Server "{name}" has no "url" field`                                                                                                                                                       |
+| `mcp-schema/no-name-field`       | error    | A server entry's key (its name) is the empty string                                                                                                                                   | `Server name cannot be empty`                                                                                                                                                              |
+| `mcp-schema/unknown-transport`   | warning  | Transport cannot be classified: a `type` outside `stdio`/`http`/`sse` (Cline's file also accepts `streamableHttp`), a non-string `type`, or an entry with neither `command` nor `url` | `Server "{name}" has unknown transport type "{type}"` (with no classifiable fields at all: `Server "{name}" has no recognizable transport — expected "command", "url", or a valid "type"`) |
+| `mcp-schema/server-not-object`   | warning  | A server entry's value is not an object (only a name's last occurrence is checked)                                                                                                    | `Server "{name}" must be an object, not {type} — the client ignores this entry`                                                                                                            |
+| `mcp-schema/ambiguous-transport` | warning  | Server has both `command` and `url` fields                                                                                                                                            | `Server "{name}" has both "command" and "url" — transport is ambiguous`                                                                                                                    |
+| `mcp-schema/empty-servers`       | info     | A top-level root key exists but contains no server entries                                                                                                                            | `MCP config has no server entries`                                                                                                                                                         |
 
 **Notes:**
 
@@ -311,7 +312,7 @@ Validates that stdio server commands and file-path arguments are viable.
 **Notes:**
 
 - `windows-npx-no-wrapper` is decided per config. A user/global config belongs to the host that lints it: it is reported, as an error, on a Windows host only. A project config is shared with macOS/Linux teammates, for whom the wrapper would break the server, so it is reported (as a warning, on any host) only when its content is already Windows-specific — a drive-letter or UNC path in a command or arg, a `.exe`/`.cmd`/`.bat` command, or a `cmd`/`powershell`/`pwsh` command.
-- `args-path-missing` should only check args that look like file paths (start with `./` / `../`, contain `/` with a file extension, or — on Windows hosts — are a Windows absolute path with an extension). Skip `@package` specs, any `scheme://` URI, `name:tag` image refs, and flags. Expand Cursor and VS Code's `${workspaceFolder}`, `${userHome}`, `${pathSeparator}` and `${/}` first; skip an arg with any other `${...}`.
+- `args-path-missing` should only check args that look like file paths (start with `./` / `../`, contain `/` with a file extension that starts with a letter — `meta-llama/Llama-3.1` is a model id — or, on Windows hosts, start with `.\` / `..\` or are a Windows absolute path with an extension). Skip `@package` specs, any `scheme://` URI, `name:tag` image refs, globs (`*`, `?`, `[`, `{`), and flags. Expand Cursor and VS Code's `${workspaceFolder}`, `${userHome}`, `${pathSeparator}` and `${/}` first; skip an arg with any other `${...}`.
 - Do not validate that system commands (`npx`, `node`, `python`) exist on PATH — that is a runtime concern, not a config concern.
 
 **Not auto-fixable:** `windows-npx-no-wrapper` — whether the wrapper is right depends on who runs the file. The suggestion shows the rewrite (`"command": "cmd"`, `"args": ["/c", "npx", ...]`).
@@ -330,11 +331,12 @@ Flags usage of deprecated MCP transport protocols and patterns.
 
 Validates environment variable references for correctness and client compatibility.
 
-| Rule ID                   | Severity | Trigger                                                   | Message                                                           |
-| ------------------------- | -------- | --------------------------------------------------------- | ----------------------------------------------------------------- |
-| `mcp-env/wrong-syntax`    | error    | Env var reference uses wrong syntax for the target client | `Server "{name}": {client} uses {expected}, not {actual} ({ref})` |
-| `mcp-env/unset-variable`  | info     | Referenced env var is not set in the current environment  | `Server "{name}": environment variable "{var}" is not set`        |
-| `mcp-env/empty-env-block` | info     | `env` object is present but empty                         | `Server "{name}": empty "env" block can be removed`               |
+| Rule ID                    | Severity | Trigger                                                                                                                                            | Message                                                                                                                 |
+| -------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `mcp-env/wrong-syntax`     | error    | Env var reference uses wrong syntax for the target client                                                                                          | `Server "{name}": {client} uses {expected}, not {actual} ({ref})`                                                       |
+| `mcp-env/unset-variable`   | info     | Referenced env var is not set in the current environment (once per server and variable; not for clients that never expand references)              | `Server "{name}": environment variable "{var}" is not set`                                                              |
+| `mcp-env/not-interpolated` | warning  | Env var reference in a Claude Desktop, Cline or Amazon Q config: the client passes it through literally, set or not (once per server and variable) | `Server "{name}": {client} does not expand environment variable references — "{ref}" is passed to the server literally` |
+| `mcp-env/empty-env-block`  | info     | `env` object is present but empty                                                                                                                  | `Server "{name}": empty "env" block can be removed`                                                                     |
 
 **Syntax validation matrix:**
 
@@ -395,7 +397,7 @@ Flags configs that may be unnecessary or stale.
 
 | Rule ID                                  | Severity | Trigger                                                            | Message                                                                            |
 | ---------------------------------------- | -------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
-| `mcp-redundancy/disabled-server`         | info     | Server has `"disabled": true`                                      | `Server "{name}" is disabled — consider removing it if no longer needed`           |
+| `mcp-redundancy/disabled-server`         | info     | Server has `"disabled": true`                                      | `Server "{name}" in {file} is disabled — consider removing it if no longer needed` |
 | `mcp-redundancy/identical-across-scopes` | info     | Same server with identical config at both project and global scope | `Server "{name}" is identically configured in both {projectFile} and {globalFile}` |
 
 **Notes:**
@@ -433,8 +435,8 @@ Scan for the project-level config files listed in [Section 1.3](#13-file-locatio
 Parse JSON and normalize into a common structure regardless of which client's format the file uses. Key normalization steps:
 
 1. Detect the client from the file path
-2. Determine the expected root key (`servers` for VS Code, `mcpServers` for all others)
-3. Infer transport type from fields: `command` present = stdio, `url` present = http/sse, explicit `type` field takes precedence
+2. Determine the expected root key (`servers` for VS Code, `mcpServers` for all others). When a file has both keys, read the client's own key: VS Code ignores a stray `mcpServers`
+3. Infer transport type from fields: `command` present = stdio, `url` present = http/sse, explicit `type` field takes precedence (Cline spells Streamable HTTP `"streamableHttp"`; treat it as `http` in Cline's settings file)
 4. Extract server entries into a uniform shape
 
 ### Checking

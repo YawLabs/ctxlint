@@ -80,7 +80,7 @@ export async function checkMcpSchema(
     issues.push({
       severity: 'warning',
       check: 'mcp-schema',
-      ruleId: 'mcp-schema/unknown-transport',
+      ruleId: 'mcp-schema/server-not-object',
       line: entry.line,
       message: `Server "${entry.name}" must be an object, not ${describeType(entry.valueType)} — the client ignores this entry`,
     });

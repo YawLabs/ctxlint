@@ -19,6 +19,14 @@ function makeConfig(overrides: Partial<ParsedMcpConfig> = {}): ParsedMcpConfig {
   };
 }
 
+function stubPlatform(value: string) {
+  const original = process.platform;
+  Object.defineProperty(process, 'platform', { value, configurable: true });
+  return () => {
+    Object.defineProperty(process, 'platform', { value: original, configurable: true });
+  };
+}
+
 describe('checkMcpCommands', () => {
   it('flags local command path that does not exist', async () => {
     const config = makeConfig({
@@ -159,13 +167,6 @@ describe('checkMcpCommands', () => {
   describe('windows-npx-no-wrapper', () => {
     // Swap process.platform for the duration of the test. Node prevents
     // direct reassignment; Object.defineProperty is the recommended workaround.
-    function stubPlatform(value: string) {
-      const original = process.platform;
-      Object.defineProperty(process, 'platform', { value, configurable: true });
-      return () => {
-        Object.defineProperty(process, 'platform', { value: original, configurable: true });
-      };
-    }
     const RULE = 'mcp-commands/windows-npx-no-wrapper';
     const npx = (command = 'npx', name = 'srv') => ({
       name,
@@ -327,6 +328,49 @@ describe('checkMcpCommands', () => {
     });
     const issues = await checkMcpCommands(config, '/project');
     expect(issues.filter((i) => i.ruleId === 'mcp-commands/args-path-missing')).toEqual([]);
+  });
+
+  it('does not flag model ids with a version suffix or globs as missing files', async () => {
+    const nonPaths = ['meta-llama/Llama-3.1', 'Qwen/Qwen2.5', 'src/**/*.ts', 'data/file?.json'];
+    const config = makeConfig({
+      servers: [
+        { name: 's', transport: 'stdio', command: 'node', args: nonPaths, line: 3, raw: {} },
+      ],
+    });
+    const issues = await checkMcpCommands(config, '/project');
+    expect(issues.filter((i) => i.ruleId === 'mcp-commands/args-path-missing')).toEqual([]);
+  });
+
+  it('checks .\\x and ..\\x Windows-relative paths on a Windows host only', async () => {
+    const config = makeConfig({
+      servers: [
+        {
+          name: 's',
+          transport: 'stdio',
+          command: '.\\bin\\missing-server.exe',
+          args: ['..\\missing\\index.js'],
+          line: 3,
+          raw: {},
+        },
+      ],
+    });
+    const restoreWin = stubPlatform('win32');
+    try {
+      const issues = await checkMcpCommands(config, path.resolve('/definitely-missing-root'));
+      expect(issues.map((i) => i.ruleId).sort()).toEqual([
+        'mcp-commands/args-path-missing',
+        'mcp-commands/command-not-found',
+      ]);
+    } finally {
+      restoreWin();
+    }
+    const restoreLinux = stubPlatform('linux');
+    try {
+      const issues = await checkMcpCommands(config, path.resolve('/definitely-missing-root'));
+      expect(issues).toEqual([]);
+    } finally {
+      restoreLinux();
+    }
   });
 
   it('does not resolve args with unexpandable ${...} references literally', async () => {

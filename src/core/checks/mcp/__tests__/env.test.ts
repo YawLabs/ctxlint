@@ -453,6 +453,69 @@ describe('checkMcpEnv: parsed from source', () => {
     );
     expect(await checkMcpEnv(config, '/project')).toEqual([]);
   });
+
+  it('reports one unset-variable per server and variable, not per occurrence', async () => {
+    const config = parse(
+      {
+        mcpServers: {
+          s: {
+            command: 'srv',
+            args: ['--token', '${UNLIKELY_CTXLINT_DUP_VAR}'],
+            env: { A: '${UNLIKELY_CTXLINT_DUP_VAR}', B: 'x${UNLIKELY_CTXLINT_DUP_VAR}' },
+          },
+        },
+      },
+      '.mcp.json',
+    );
+    const issues = await checkMcpEnv(config, '/project');
+    expect(issues.map((i) => i.ruleId)).toEqual(['mcp-env/unset-variable']);
+  });
+
+  describe('clients that never expand references', () => {
+    const files = [
+      ['Claude Desktop', 'Library/Application Support/Claude/claude_desktop_config.json'],
+      ['Cline', 'cline_mcp_settings.json'],
+      ['Amazon Q', '.amazonq/mcp.json'],
+    ] as const;
+
+    for (const [clientName, file] of files) {
+      it(`${clientName}: says the reference is passed literally, even when the var is set`, async () => {
+        process.env.CTXLINT_SET_FOR_LITERAL_TEST = '1';
+        try {
+          const config = parse(
+            {
+              mcpServers: {
+                s: {
+                  command: 'srv',
+                  args: ['${CTXLINT_SET_FOR_LITERAL_TEST}'],
+                  env: {
+                    A: '${CTXLINT_SET_FOR_LITERAL_TEST}',
+                    B: '${UNLIKELY_CTXLINT_OTHER:-x}',
+                  },
+                },
+              },
+            },
+            file,
+          );
+          const issues = await checkMcpEnv(config, '/project');
+          expect(issues.map((i) => [i.ruleId, i.severity, i.message])).toEqual([
+            [
+              'mcp-env/not-interpolated',
+              'warning',
+              `Server "s": ${clientName} does not expand environment variable references — "\${CTXLINT_SET_FOR_LITERAL_TEST}" is passed to the server literally`,
+            ],
+            [
+              'mcp-env/not-interpolated',
+              'warning',
+              `Server "s": ${clientName} does not expand environment variable references — "\${UNLIKELY_CTXLINT_OTHER:-x}" is passed to the server literally`,
+            ],
+          ]);
+        } finally {
+          delete process.env.CTXLINT_SET_FOR_LITERAL_TEST;
+        }
+      });
+    }
+  });
 });
 
 describe('formatEnvRef', () => {

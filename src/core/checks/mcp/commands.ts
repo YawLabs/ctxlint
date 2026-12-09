@@ -3,9 +3,17 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ParsedMcpConfig, LintIssue, McpServerEntry } from '../../types.js';
 
-// Pattern to detect local file paths in args
-const LOCAL_PATH_PATTERN = /^\.\.?\//;
-const FILE_PATH_PATTERN = /^[^-].*\/.*\.\w+$/;
+// Pattern to detect local file paths in args: `./x`, `../x`, and the
+// Windows spellings `.\x`, `..\x`.
+const LOCAL_PATH_PATTERN = /^\.\.?[\\/]/;
+// A dot-relative path spelled with a backslash only resolves on Windows.
+const WINDOWS_REL_PATTERN = /^\.\.?\\/;
+// segment/segment.ext. The extension must start with a letter, so a version
+// suffix is not one: `meta-llama/Llama-3.1` is a model id, not a file.
+const FILE_PATH_PATTERN = /^[^-].*\/.*\.[A-Za-z]\w*$/;
+// A glob (`src/**/*.ts`, `data/file?.json`, `{a,b}/x.js`) names a pattern the
+// server expands, not one file that must exist.
+const GLOB_PATTERN = /[*?[\]{}]/;
 // A Windows absolute path with a file extension (`C:\tools\server.js`,
 // `D:/srv/index.js`). FILE_PATH_PATTERN needs a forward slash, so a
 // backslash-only path was never checked.
@@ -66,7 +74,11 @@ export async function checkMcpCommands(
     // config's relative paths resolve against that client's own working
     // directory, not this project's root, so resolving them here produces
     // spurious misses (same rationale as args-path-missing below).
-    if (config.scope === 'project' && LOCAL_PATH_PATTERN.test(server.command)) {
+    if (
+      config.scope === 'project' &&
+      LOCAL_PATH_PATTERN.test(server.command) &&
+      (process.platform === 'win32' || !WINDOWS_REL_PATTERN.test(server.command))
+    ) {
       const resolved = path.resolve(projectRoot, server.command);
       if (!fileExistsSafe(resolved)) {
         issues.push({
@@ -90,8 +102,11 @@ export async function checkMcpCommands(
         if (candidate === null) continue;
         if (!looksLikeFilePath(candidate)) continue;
         const windowsAbs = WINDOWS_ABS_PATTERN.test(candidate);
-        // A drive-letter path can only be resolved on a Windows host.
-        if (windowsAbs && process.platform !== 'win32') continue;
+        // A drive-letter or backslash-relative path can only be resolved on a
+        // Windows host.
+        if ((windowsAbs || WINDOWS_REL_PATTERN.test(candidate)) && process.platform !== 'win32') {
+          continue;
+        }
         if (config.scope !== 'project' && !windowsAbs && !path.isAbsolute(candidate)) continue;
         const resolved = path.resolve(projectRoot, candidate);
         if (!fileExistsSafe(resolved)) {
@@ -111,7 +126,12 @@ export async function checkMcpCommands(
 }
 
 function looksLikeFilePath(arg: string): boolean {
-  if (URI_PATTERN.test(arg) || PACKAGE_SPEC_PATTERN.test(arg) || IMAGE_REF_PATTERN.test(arg)) {
+  if (
+    URI_PATTERN.test(arg) ||
+    PACKAGE_SPEC_PATTERN.test(arg) ||
+    IMAGE_REF_PATTERN.test(arg) ||
+    GLOB_PATTERN.test(arg)
+  ) {
     return false;
   }
   return (

@@ -119,13 +119,23 @@
       "id": "mcp-schema/unknown-transport",
       "category": "mcp-schema",
       "severity": "warning",
-      "description": "Server transport cannot be classified: the \"type\" field is not a recognized transport, the entry has no \"command\", no \"url\", and no valid \"type\" at all, or the entry is not an object.",
-      "trigger": "The parser could not classify the server's transport — a string \"type\" outside stdio/http/sse, a non-string \"type\", or an entry with neither \"command\" nor \"url\" — or a server entry's value is not an object (only a name's last occurrence is checked).",
+      "description": "Server transport cannot be classified: the \"type\" field is not a recognized transport, or the entry has no \"command\", no \"url\", and no valid \"type\" at all.",
+      "trigger": "The parser could not classify the server's transport — a string \"type\" outside stdio/http/sse (plus Cline's streamableHttp in Cline's settings file), a non-string \"type\", or an entry with neither \"command\" nor \"url\".",
       "message": "Server \"{name}\" has unknown transport type \"{type}\"",
       "messageVariants": [
-        "Server \"{name}\" has no recognizable transport — expected \"command\", \"url\", or a valid \"type\"",
-        "Server \"{name}\" must be an object, not {type} — the client ignores this entry"
+        "Server \"{name}\" has no recognizable transport — expected \"command\", \"url\", or a valid \"type\""
       ],
+      "fixable": false,
+      "clients": ["all"],
+      "stability": "stable"
+    },
+    {
+      "id": "mcp-schema/server-not-object",
+      "category": "mcp-schema",
+      "severity": "warning",
+      "description": "A server entry's value is not an object (a string, number, array, boolean or null). No client can build a server from it, so the entry is silently ignored.",
+      "trigger": "A key in the mcpServers/servers object (or a ~/.claude.json per-project mcpServers block) has a non-object value; only a name's last occurrence is checked.",
+      "message": "Server \"{name}\" must be an object, not {type} — the client ignores this entry",
       "fixable": false,
       "clients": ["all"],
       "stability": "stable"
@@ -261,7 +271,7 @@
       "category": "mcp-commands",
       "severity": "warning",
       "description": "A stdio arg looks like a local file path but the file does not exist.",
-      "trigger": "An arg looks like a file path (starts with ./ or ../, contains / with an extension, or is a Windows absolute path with an extension — the last checked on Windows hosts only) and the file does not exist. Skipped: @package specs, any scheme:// URI, name:tag image refs, and args with an unresolvable ${...}; Cursor and VS Code ${workspaceFolder}, ${userHome}, ${pathSeparator} and ${/} are expanded first. Relative paths are checked in project-scope configs only — a global config's relative paths resolve against that client's own working directory. Absolute paths are cwd-independent and are checked at every scope.",
+      "trigger": "An arg looks like a file path (starts with ./ or ../ — or .\\ or ..\\, checked on Windows hosts only — contains / with an extension that starts with a letter, or is a Windows absolute path with an extension — the last checked on Windows hosts only) and the file does not exist. Skipped: @package specs, any scheme:// URI, name:tag image refs, globs (*, ?, [, {), and args with an unresolvable ${...}; Cursor and VS Code ${workspaceFolder}, ${userHome}, ${pathSeparator} and ${/} are expanded first. Relative paths are checked in project-scope configs only — a global config's relative paths resolve against that client's own working directory. Absolute paths are cwd-independent and are checked at every scope.",
       "message": "Server \"{name}\": arg \"{arg}\" looks like a file path but doesn't exist",
       "fixable": false,
       "clients": ["all"],
@@ -296,18 +306,21 @@
       "category": "mcp-env",
       "severity": "info",
       "description": "A referenced environment variable is not set in the current shell environment. Deliberately info severity: many env vars are set only in CI, .env files, or shell profiles unavailable during linting.",
-      "trigger": "Env var reference found in any collected string value (env, url, command, args, headers) but the variable is not in process.env. Not reported for ${VAR:-default} or for a client built-in variable. Skipped entirely for Continue configs — their ${{ secrets.VAR }} refs resolve from Continue's own secrets store (Hub / local .env), not the local shell environment.",
+      "trigger": "Env var reference found in any collected string value (env, url, command, args, headers) but the variable is not in process.env. Reported once per server and variable. Not reported for ${VAR:-default} or for a client built-in variable. Skipped entirely for Continue configs — their ${{ secrets.VAR }} refs resolve from Continue's own secrets store (Hub / local .env), not the local shell environment — and for the clients that never expand references (see mcp-env/not-interpolated).",
       "message": "Server \"{name}\": environment variable \"{var}\" is not set",
       "fixable": false,
-      "clients": [
-        "claude-code",
-        "claude-desktop",
-        "vscode",
-        "cursor",
-        "windsurf",
-        "cline",
-        "amazonq"
-      ],
+      "clients": ["claude-code", "vscode", "cursor", "windsurf"],
+      "stability": "stable"
+    },
+    {
+      "id": "mcp-env/not-interpolated",
+      "category": "mcp-env",
+      "severity": "warning",
+      "description": "The client does not expand environment variable references in its MCP config, so a ${VAR} (or ${env:VAR}, ${{ secrets.VAR }}, ${VAR:-default}) reaches the server as literal text whether or not the variable is set.",
+      "trigger": "An env var reference in any collected string value (env, url, command, args, headers) of a Claude Desktop, Cline or Amazon Q config. Reported once per server and variable, independent of the local environment.",
+      "message": "Server \"{name}\": {client} does not expand environment variable references — \"{ref}\" is passed to the server literally",
+      "fixable": false,
+      "clients": ["claude-desktop", "cline", "amazonq"],
       "stability": "stable"
     },
     {
@@ -396,7 +409,7 @@
       "severity": "info",
       "description": "A server entry is explicitly disabled. The \"disabled\" field is Cline-specific, but the rule fires on any config that carries it.",
       "trigger": "Server has \"disabled\": true (any client's config).",
-      "message": "Server \"{name}\" is disabled — consider removing it if no longer needed",
+      "message": "Server \"{name}\" in {file} is disabled — consider removing it if no longer needed",
       "fixable": false,
       "clients": ["all"],
       "stability": "stable"

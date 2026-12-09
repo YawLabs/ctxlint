@@ -283,6 +283,35 @@ describe('validateCatalogObject (invalid inputs)', () => {
     const errors = validateCatalogObject({ id: 42 }, schema);
     expect(errors).toEqual([{ path: 'id', message: 'expected type string, got number' }]);
   });
+
+  it('accepts an array-valued type when the value matches any entry', () => {
+    const schema = { type: 'object', properties: { x: { type: ['string', 'null'] } } };
+    expect(validateCatalogObject({ x: 'hi' }, schema)).toEqual([]);
+    expect(validateCatalogObject({ x: null }, schema)).toEqual([]);
+    expect(validateCatalogObject({ x: 3 }, schema)).toEqual([
+      { path: 'x', message: 'expected type string | null, got number' },
+    ]);
+  });
+
+  it('throws on a type name or type array it does not know', () => {
+    for (const type of ['strnig', [], ['string', 'nul'], 7]) {
+      expect(() => validateCatalogObject('x', { type } as never)).toThrow(
+        /Unsupported JSON Schema type/,
+      );
+    }
+  });
+
+  it('matches patterns as Unicode regexes (the u flag)', () => {
+    // Without u, `.` matches one UTF-16 unit, so an astral character (two
+    // units) fails ^.$.
+    const schema = { type: 'object', properties: { s: { type: 'string', pattern: '^.$' } } };
+    expect(validateCatalogObject({ s: '\u{1F600}' }, schema)).toEqual([]);
+  });
+
+  it('throws on a pattern that is not a valid Unicode regex', () => {
+    const schema = { type: 'string', pattern: '^\\-$' };
+    expect(() => validateCatalogObject('-', schema)).toThrow(/Invalid JSON Schema pattern/);
+  });
 });
 
 /**

@@ -6,8 +6,9 @@ import {
   type Node,
   type ParseError,
 } from 'jsonc-parser';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { readFileContent } from '../utils/fs.js';
-import { getGit } from '../utils/git.js';
 import type {
   ParsedMcpConfig,
   McpServerEntry,
@@ -80,7 +81,7 @@ export function parseMcpContent(
   const root = parsed as Record<string, unknown>;
 
   // Detect root key
-  const rootKey = findRootKey(root);
+  const rootKey = findRootKey(root, client);
   result.actualRootKey = rootKey;
 
   if (rootKey) {
@@ -139,7 +140,7 @@ function buildServerEntry(
   const url = readUrl(raw, client);
   const entry: McpServerEntry = {
     name,
-    transport: inferTransport(raw, url),
+    transport: inferTransport(raw, url, client),
     line,
     raw,
   };
@@ -246,17 +247,30 @@ function detectClient(relativePath: string): McpClient {
   return 'claude-code';
 }
 
-function findRootKey(parsed: Record<string, unknown>): string | null {
-  if ('mcpServers' in parsed) return 'mcpServers';
-  if ('servers' in parsed) return 'servers';
-  return null;
+/**
+ * The root key whose servers the client actually reads. When a file has both
+ * keys, the client's own key wins: VS Code reads `servers` and ignores a
+ * stray `mcpServers`, so linting the `mcpServers` block there would lint
+ * servers VS Code never starts (and skip the ones it does).
+ */
+function findRootKey(parsed: Record<string, unknown>, client: McpClient): string | null {
+  const order = client === 'vscode' ? ['servers', 'mcpServers'] : ['mcpServers', 'servers'];
+  return order.find((key) => key in parsed) ?? null;
 }
 
-function inferTransport(raw: Record<string, unknown>, url: string | undefined): McpTransport {
+function inferTransport(
+  raw: Record<string, unknown>,
+  url: string | undefined,
+  client: McpClient,
+): McpTransport {
   if (typeof raw.type === 'string') {
     if (raw.type === 'stdio' || raw.type === 'http' || raw.type === 'sse') {
       return raw.type;
     }
+    // Cline names Streamable HTTP `"streamableHttp"` (its settings schema
+    // accepts stdio / sse / streamableHttp); it is the same transport as
+    // everyone else's "http".
+    if (client === 'cline' && raw.type === 'streamableHttp') return 'http';
     return 'unknown';
   }
   if ('command' in raw) return 'stdio';
@@ -545,6 +559,9 @@ export type GitTrackedStatus = 'tracked' | 'untracked' | 'unknown';
  * missing, permissions, timeouts) is 'unknown': the secret rules still skip,
  * but the caller can surface that the gate was skipped blind rather than
  * answered.
+ *
+ * The patterns are git's English messages, so checkGitTracked runs git under
+ * the C locale: a translated message would otherwise read as 'unknown'.
  */
 export function classifyGitTrackedError(message: string): 'untracked' | 'unknown' {
   if (/did not match any file/i.test(message)) return 'untracked';
@@ -553,12 +570,28 @@ export function classifyGitTrackedError(message: string): 'untracked' | 'unknown
   return 'unknown';
 }
 
-async function checkGitTracked(filePath: string, projectRoot: string): Promise<GitTrackedStatus> {
+const execFileAsync = promisify(execFile);
+
+// LANGUAGE outranks LC_ALL for gettext unless the locale is C; set all three.
+const C_LOCALE_ENV = { LC_ALL: 'C', LANG: 'C', LANGUAGE: 'C' };
+
+export async function checkGitTracked(
+  filePath: string,
+  projectRoot: string,
+): Promise<GitTrackedStatus> {
   try {
-    const git = getGit(projectRoot);
-    const result = await git.raw(['ls-files', '--error-unmatch', filePath]);
-    return result.trim().length > 0 ? 'tracked' : 'untracked';
+    // Plain execFile, not simple-git: simple-git refuses an env carrying
+    // GIT_EDITOR / PAGER and friends, so handing it process.env plus the
+    // locale override would turn every check into 'unknown'.
+    const { stdout } = await execFileAsync('git', ['ls-files', '--error-unmatch', filePath], {
+      cwd: projectRoot,
+      env: { ...process.env, ...C_LOCALE_ENV },
+      timeout: 10_000,
+      windowsHide: true,
+    });
+    return stdout.trim().length > 0 ? 'tracked' : 'untracked';
   } catch (err) {
+    // execFile's error message carries git's stderr after "Command failed".
     return classifyGitTrackedError(err instanceof Error ? err.message : String(err));
   }
 }
