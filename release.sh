@@ -941,21 +941,37 @@ MCP_TIMEOUT_READY=""
 # The mcp-publisher release this script downloads, and the SHA-256 of each
 # platform's archive in it. The binary is handed a GitHub token, so it is
 # pinned and checked rather than taken from releases/latest unverified. The
-# digests are the release's own: registry_<version>_checksums.txt and the
-# GitHub release-asset digests agree (both read 2026-11-22). To move the pin,
-# copy the six mcp-publisher_*.tar.gz lines from the new release's
-# checksums.txt. MCP_PUBLISHER=/path/to/mcp-publisher overrides all of it.
-MCP_PUBLISHER_VERSION=v1.8.9
+# digests are the release's own: the six mcp-publisher_*.tar.gz lines of
+# registry_1.8.23_checksums.txt (read 2026-12-09). To move the pin, copy those
+# lines from the new release's checksums.txt. 1.8.9's interactive device-flow
+# login hung during a tailscale-mcp release, and 1.8.23's completed (pinned
+# there on 2026-12-08). MCP_PUBLISHER=/path/to/mcp-publisher overrides all of
+# it: no download and no hash check.
+MCP_PUBLISHER_VERSION=v1.8.23
 mcp_publisher_sha256() {
   case "$1" in
-    darwin_amd64) echo f131bc753c293eb754cd183c2201013e0ed7f7a8ac0bd67dd2c4912f029029fd ;;
-    darwin_arm64) echo 4175f7281c42ef2f6666d086974aa01f3eecd68a067cfb8329f0a7e620db6e3a ;;
-    linux_amd64) echo 4d527ca8f1ced0394c962dc925c2a4a4addef441cbefd62501c875e9481823a8 ;;
-    linux_arm64) echo f4eb2e2f0a3d0693247efc117902ebcc651e1d1da973c85ed165db80a93e4fbb ;;
-    windows_amd64) echo 6164c564bb7374c5afc9cef7a66e9e2bf951419b748a18c9143ceada6da41acd ;;
-    windows_arm64) echo 6912f498dcb8ef49b3bebb9cffdb39f0b649f5999b5250aa8c5630666e60cb2d ;;
+    darwin_amd64) echo 6f322f40c026617fa52d12fc759a180cb39a1b5faa4f6952d214985cb5dbb734 ;;
+    darwin_arm64) echo 8de65360d7f6334132f71418459eed525932f57f664bfaf1b9923b9df35c3a00 ;;
+    linux_amd64) echo d338561760933e87af6dfce4673b0b9e76d2bb7b954f8d090a9285a77a2d449c ;;
+    linux_arm64) echo e51a5525015dafba9ec38a5a2efc624b9a224c0a5f6263332656b6e7ed53edf8 ;;
+    windows_amd64) echo 69addf31645af2fb8f2ca488efb5176237441f4b18e36f4fd55f9520a8980bcc ;;
+    windows_arm64) echo fb9ca557dcdcf13936b50f1ad06049c728d26c0682d99ce1ffc186bdcb2bbdd6 ;;
     *) return 1 ;;
   esac
+}
+# The mcp-publisher release asset arch: amd64 or arm64. On Windows it comes
+# from the environment, not `uname -m`: Git Bash is an x64 build, and under
+# x64 emulation on an ARM64 machine it reports x86_64 -- and so do
+# PROCESSOR_ARCHITECTURE (AMD64) and PROCESSOR_ARCHITEW6432 (unset), so
+# PROCESSOR_IDENTIFIER ("ARMv8 (64-bit) ...") is read too. Args: os uname-m
+# PROCESSOR_ARCHITEW6432 PROCESSOR_ARCHITECTURE PROCESSOR_IDENTIFIER.
+mcp_publisher_arch() {
+  if [ "$1" = "windows" ]; then
+    case "${3:-}|${4:-}|${5:-}" in
+      ARM64\|* | *\|ARM64\|* | *\|ARMv8* | *\|ARM64*) echo arm64; return ;;
+    esac
+  fi
+  echo "$2" | sed 's/x86_64/amd64/;s/aarch64/arm64/'
 }
 # SHA-256 of a file: coreutils sha256sum (Linux, Git Bash), else macOS shasum.
 file_sha256() {
@@ -971,36 +987,62 @@ step 8 "Publish to MCP Registry"
 if [ ! -f server.json ]; then
   info "No server.json -- not an MCP server, skipping registry publish"
 else
-  # mcp-publisher cached at ~/.local/bin under its version, so the pin above
-  # decides which binary runs: an unversioned copy left by an older run of this
-  # script is not reused. The OS/arch detection handles Linux, macOS, and Git
-  # Bash on Windows (MINGW/MSYS uname -s starts with "mingw" / "msys").
-  MP="${MCP_PUBLISHER:-$HOME/.local/bin/mcp-publisher-${MCP_PUBLISHER_VERSION}}"
-  if ! [ -x "$MP" ]; then
-    info "mcp-publisher not found at $MP -- downloading ${MCP_PUBLISHER_VERSION}"
-    mkdir -p "$(dirname "$MP")"
+  # mcp-publisher is cached at ~/.local/bin under a path naming the version
+  # AND the os/arch, so bumping the pin, or a fixed arch detection, downloads
+  # the right build instead of silently reusing whatever an older run cached.
+  # Beside it, <binary>.sha256 records the tarball hash it was verified
+  # against and the binary's own hash; a cached binary is reused only when
+  # that sidecar names the pinned tarball hash and the binary still hashes the
+  # same. A binary without one (hand-copied, or cached by an older run of this
+  # script) is replaced by a fresh, verified download. The OS detection
+  # handles Linux, macOS, and Git Bash on Windows (MINGW/MSYS uname -s starts
+  # with "mingw" / "msys"); the arch comes from mcp_publisher_arch.
+  if [ -n "${MCP_PUBLISHER:-}" ]; then
+    MP="$MCP_PUBLISHER"
+    [ -x "$MP" ] || fail "MCP_PUBLISHER=$MP is not an executable file"
+  else
     OS_RAW=$(uname -s | tr '[:upper:]' '[:lower:]')
     case "$OS_RAW" in mingw*|msys*|cygwin*) OS=windows ;; *) OS="$OS_RAW" ;; esac
-    ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+    ARCH=$(mcp_publisher_arch "$OS" "$(uname -m)" "${PROCESSOR_ARCHITEW6432:-}" "${PROCESSOR_ARCHITECTURE:-}" "${PROCESSOR_IDENTIFIER:-}")
     MP_SHA256=$(mcp_publisher_sha256 "${OS}_${ARCH}") \
-      || fail "No pinned mcp-publisher digest for ${OS}_${ARCH} -- set MCP_PUBLISHER=/path/to/mcp-publisher"
-    TMP=$(mktemp -d)
-    curl -fsSL -o "$TMP/mp.tar.gz" \
-      "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_${OS}_${ARCH}.tar.gz" \
-      || fail "Failed to download mcp-publisher ${MCP_PUBLISHER_VERSION} (${OS}/${ARCH})"
-    MP_GOT=$(file_sha256 "$TMP/mp.tar.gz")
-    if [ "$MP_GOT" != "$MP_SHA256" ]; then
+      || fail "No pinned mcp-publisher digest for ${OS}_${ARCH} -- set MCP_PUBLISHER=/path/to/mcp-publisher to a binary you trust"
+    MP="$HOME/.local/bin/mcp-publisher-${MCP_PUBLISHER_VERSION}-${OS}_${ARCH}"
+    MP_SIDECAR="${MP}.sha256"
+    if [ -x "$MP" ]; then
+      if [ -f "$MP_SIDECAR" ] \
+        && [ "$(sed -n 's/^tarball=//p' "$MP_SIDECAR")" = "$MP_SHA256" ] \
+        && [ "$(sed -n 's/^binary=//p' "$MP_SIDECAR")" = "$(file_sha256 "$MP")" ]; then
+        info "mcp-publisher ${MCP_PUBLISHER_VERSION} (${OS}_${ARCH}) cached at $MP, hash-verified"
+      else
+        warn "cached $MP has no matching ${MP_SIDECAR##*/} -- replacing it with a fresh, verified download"
+        rm -f "$MP" "$MP_SIDECAR"
+      fi
+    fi
+    if ! [ -x "$MP" ]; then
+      info "mcp-publisher ${MCP_PUBLISHER_VERSION} (${OS}_${ARCH}) not cached at $MP -- downloading"
+      mkdir -p "$(dirname "$MP")"
+      TMP=$(mktemp -d)
+      # --fail: an HTTP error must fail here, not save the error page as a tarball.
+      curl -fsSL -o "$TMP/mp.tar.gz" \
+        "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_${OS}_${ARCH}.tar.gz" \
+        || { rm -rf "$TMP"; fail "Failed to download mcp-publisher ${MCP_PUBLISHER_VERSION} (${OS}_${ARCH})"; }
+      MP_GOT=$(file_sha256 "$TMP/mp.tar.gz")
+      if [ "$MP_GOT" != "$MP_SHA256" ]; then
+        rm -rf "$TMP"
+        fail "mcp-publisher ${MCP_PUBLISHER_VERSION} (${OS}_${ARCH}) has SHA-256 ${MP_GOT:-unreadable}, expected $MP_SHA256 -- refusing to run it with a GitHub token"
+      fi
+      tar xzf "$TMP/mp.tar.gz" -C "$TMP" || { rm -rf "$TMP"; fail "Failed to extract mcp-publisher tarball"; }
+      if [ -f "$TMP/mcp-publisher.exe" ]; then
+        mv "$TMP/mcp-publisher.exe" "$MP"
+      else
+        mv "$TMP/mcp-publisher" "$MP"
+      fi
       rm -rf "$TMP"
-      fail "mcp-publisher ${MCP_PUBLISHER_VERSION} (${OS}_${ARCH}) has SHA-256 $MP_GOT, expected $MP_SHA256 -- refusing to run it with a GitHub token"
+      chmod +x "$MP" 2>/dev/null || true
+      # Written only after the tarball hash matched, and last, so a run that
+      # dies mid-install leaves no sidecar and the next run re-downloads.
+      printf 'tarball=%s\nbinary=%s\n' "$MP_SHA256" "$(file_sha256 "$MP")" > "$MP_SIDECAR"
     fi
-    tar xzf "$TMP/mp.tar.gz" -C "$TMP" || fail "Failed to extract mcp-publisher tarball"
-    if [ -f "$TMP/mcp-publisher.exe" ]; then
-      mv "$TMP/mcp-publisher.exe" "$MP"
-    else
-      mv "$TMP/mcp-publisher" "$MP"
-    fi
-    rm -rf "$TMP"
-    chmod +x "$MP" 2>/dev/null || true
   fi
 
   # OIDC auth (used by the old release.yml) only works inside Actions; locally

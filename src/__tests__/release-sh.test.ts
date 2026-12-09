@@ -425,6 +425,87 @@ describe('release.sh mcp-publisher download', () => {
       expect(releaseSh, p).toMatch(new RegExp(`${p}\\) echo [0-9a-f]{64} ;;`));
     }
   });
+
+  // The six mcp-publisher_*.tar.gz lines of registry_1.8.23_checksums.txt.
+  // A pin moved without its digests would fail every download closed; digests
+  // moved without the pin would do the same.
+  it('pins v1.8.23 with the release checksums of each platform archive', () => {
+    expect(releaseSh).toMatch(/^MCP_PUBLISHER_VERSION=v1\.8\.23$/m);
+    const digests: Record<string, string> = {
+      darwin_amd64: '6f322f40c026617fa52d12fc759a180cb39a1b5faa4f6952d214985cb5dbb734',
+      darwin_arm64: '8de65360d7f6334132f71418459eed525932f57f664bfaf1b9923b9df35c3a00',
+      linux_amd64: 'd338561760933e87af6dfce4673b0b9e76d2bb7b954f8d090a9285a77a2d449c',
+      linux_arm64: 'e51a5525015dafba9ec38a5a2efc624b9a224c0a5f6263332656b6e7ed53edf8',
+      windows_amd64: '69addf31645af2fb8f2ca488efb5176237441f4b18e36f4fd55f9520a8980bcc',
+      windows_arm64: 'fb9ca557dcdcf13936b50f1ad06049c728d26c0682d99ce1ffc186bdcb2bbdd6',
+    };
+    for (const [platform, sha] of Object.entries(digests)) {
+      expect(releaseSh, platform).toContain(`    ${platform}) echo ${sha} ;;`);
+    }
+    // An unknown platform has no digest, and that fails closed.
+    expect(releaseSh).toMatch(/^ {4}\*\) return 1 ;;$/m);
+    expect(code(between('step 8 "', 'step 9 "'))).toMatch(
+      /MP_SHA256=\$\(mcp_publisher_sha256 "\$\{OS\}_\$\{ARCH\}"\) \\\n\s*\|\| fail "No pinned mcp-publisher digest/,
+    );
+  });
+
+  // The cache used to be trusted on its versioned path alone, and that path
+  // named no arch, so an amd64 build cached on an ARM64 host stayed in use.
+  it('reuses a cached binary only at an os/arch path with a sidecar naming the pinned hash', () => {
+    const step8 = code(between('step 8 "', 'step 9 "'));
+    expect(step8).toContain(
+      'MP="$HOME/.local/bin/mcp-publisher-${MCP_PUBLISHER_VERSION}-${OS}_${ARCH}"',
+    );
+    expect(step8).toContain('MP_SIDECAR="${MP}.sha256"');
+    expect(step8).toContain(`[ "$(sed -n 's/^tarball=//p' "$MP_SIDECAR")" = "$MP_SHA256" ]`);
+    expect(step8).toContain(
+      `[ "$(sed -n 's/^binary=//p' "$MP_SIDECAR")" = "$(file_sha256 "$MP")" ]`,
+    );
+    expect(step8).toContain(
+      `printf 'tarball=%s\\nbinary=%s\\n' "$MP_SHA256" "$(file_sha256 "$MP")" > "$MP_SIDECAR"`,
+    );
+    // The sidecar is written only after the tarball hash check passed.
+    expect(step8.indexOf('if [ "$MP_GOT" != "$MP_SHA256" ]; then')).toBeGreaterThan(-1);
+    expect(step8.indexOf('if [ "$MP_GOT" != "$MP_SHA256" ]; then')).toBeLessThan(
+      step8.indexOf('> "$MP_SIDECAR"'),
+    );
+    // MCP_PUBLISHER skips the download and the hash check, but must be runnable.
+    expect(step8).toMatch(
+      /if \[ -n "\$\{MCP_PUBLISHER:-\}" \]; then\n\s*MP="\$MCP_PUBLISHER"\n\s*\[ -x "\$MP" \] \|\| fail/,
+    );
+    // The Windows arch comes from the environment, not uname -m.
+    expect(step8).not.toMatch(/ARCH=\$\(uname -m/);
+    expect(step8).toContain(
+      'ARCH=$(mcp_publisher_arch "$OS" "$(uname -m)" "${PROCESSOR_ARCHITEW6432:-}" "${PROCESSOR_ARCHITECTURE:-}" "${PROCESSOR_IDENTIFIER:-}")',
+    );
+  });
+});
+
+describe.skipIf(!BASH)('release.sh mcp_publisher_arch', () => {
+  const fn = between('mcp_publisher_arch() {', '\n}\n') + '\n}\n';
+  const arch = (...args: string[]) =>
+    execFileSync(BASH as string, ['-c', `${fn}mcp_publisher_arch "$@"`, 'bash', ...args], {
+      encoding: 'utf8',
+    }).trim();
+
+  it(
+    'reads the Windows arch from the environment, including x64 Git Bash on ARM64',
+    () => {
+      // x64 Git Bash under emulation on ARM64: uname -m and PROCESSOR_ARCHITECTURE
+      // both say x64, PROCESSOR_ARCHITEW6432 is unset; only the identifier says ARMv8.
+      expect(arch('windows', 'x86_64', '', 'AMD64', 'ARMv8 (64-bit) Family 8 Model 1')).toBe(
+        'arm64',
+      );
+      expect(arch('windows', 'x86_64', '', 'ARM64', 'ARMv8 (64-bit)')).toBe('arm64');
+      expect(arch('windows', 'i686', 'ARM64', 'x86', 'ARMv8 (64-bit)')).toBe('arm64');
+      expect(arch('windows', 'x86_64', '', 'AMD64', 'Intel64 Family 6 Model 154')).toBe('amd64');
+      expect(arch('linux', 'aarch64', '', '', '')).toBe('arm64');
+      expect(arch('linux', 'x86_64', '', '', '')).toBe('amd64');
+      expect(arch('darwin', 'arm64', '', '', '')).toBe('arm64');
+      expect(arch('darwin', 'x86_64', '', '', '')).toBe('amd64');
+    },
+    BASH_TIMEOUT_MS,
+  );
 });
 
 describe.skipIf(!BASH)('release.sh syntax', () => {
