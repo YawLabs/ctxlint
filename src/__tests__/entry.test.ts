@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { VERSION } from '../version.js';
+import { VALUE_OPTIONS } from '../utils/cli-options.js';
 
 const CLI = path.resolve(__dirname, '../../dist/index.js');
 const FIXTURES = path.resolve(__dirname, '../../fixtures');
@@ -116,18 +117,21 @@ describe('entry point routing (index.ts)', () => {
     }
   });
 
-  // index.ts keeps its own list of value-taking options (it routes before
-  // commander loads). Every `--x <value>` option --help shows must be on it,
-  // or `--that-option --lsp` would start the LSP server again.
-  it("index.ts's value-option list matches the CLI's value-taking options", () => {
+  // index.ts routes before commander loads, so it keeps a list of the
+  // value-taking options (shared with cli.ts's hook parser via
+  // utils/cli-options.ts). Every `--x <value>` option --help shows must be on
+  // it, or `--that-option --lsp` would start the LSP server again.
+  it("the shared value-option list matches the CLI's value-taking options", () => {
     const { stdout } = run(['--help']);
     const fromHelp = [...stdout.matchAll(/^ {2}(--[a-z-]+) <[a-z]+>/gm)].map((m) => m[1]).sort();
-    const source = fs.readFileSync(path.resolve(__dirname, '../index.ts'), 'utf-8');
-    const list = source.match(/const VALUE_OPTIONS = new Set\(\[([^\]]*)\]\)/)?.[1];
-    expect(list).toBeDefined();
-    const fromIndex = [...list!.matchAll(/'(--[a-z-]+)'/g)].map((m) => m[1]).sort();
     expect(fromHelp.length).toBeGreaterThan(0);
-    expect(fromIndex).toEqual(fromHelp);
+    expect([...VALUE_OPTIONS].sort()).toEqual(fromHelp);
+    // Both consumers import the one list rather than keeping a copy.
+    for (const file of ['../index.ts', '../cli.ts']) {
+      const source = fs.readFileSync(path.resolve(__dirname, file), 'utf-8');
+      expect(source).toContain("import { VALUE_OPTIONS } from './utils/cli-options.js';");
+      expect(source).not.toMatch(/const VALUE_OPTIONS\b/);
+    }
   });
 });
 
@@ -522,21 +526,65 @@ describe('CLI --depth flag', () => {
     expect(JSON.parse(defaultDepth.stdout).files.length).toBeGreaterThan(0);
   });
 
-  it('non-numeric --depth falls back to the default instead of crashing', () => {
+  // A typo'd depth used to fall back to the default (or clamp a negative to
+  // 0), silently scanning a different tree than the one asked for.
+  it('a non-integer or negative --depth exits 2 with a message', () => {
+    for (const bad of ['abc', '-1', '1.5', '']) {
+      const result = run([
+        path.join(FIXTURES, 'nested-context'),
+        '--format',
+        'json',
+        `--depth=${bad}`,
+      ]);
+      expect(result.exitCode, `--depth=${bad}`).toBe(2);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toMatch(/--depth must be a non-negative integer/);
+    }
+  });
+
+  it('a --depth above the cap still runs (capped at 10)', () => {
     const result = run([
       path.join(FIXTURES, 'nested-context'),
       '--format',
       'json',
       '--depth',
-      'abc',
+      '99',
     ]);
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout).files.length).toBeGreaterThan(0);
   });
 });
 
+describe('CLI --tokens with a machine format', () => {
+  // stdout in json / sarif mode carries only the payload; --tokens used to
+  // print its text table there instead of the requested document.
+  it('--tokens --format json|sarif exits 2 and prints nothing on stdout', () => {
+    for (const format of ['json', 'sarif']) {
+      const result = run([path.join(FIXTURES, 'nested-context'), '--tokens', '--format', format]);
+      expect(result.exitCode, format).toBe(2);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toMatch(/--tokens .*cannot be combined with --format/);
+    }
+  });
+
+  it('--tokens with the default text format still prints the token report', () => {
+    const result = run([path.join(FIXTURES, 'nested-context'), '--tokens']);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('Token Usage Report');
+  });
+});
+
 describe('repo policy', () => {
   const ROOT = path.resolve(__dirname, '../..');
+
+  // CONTRIBUTING.md spells the pre-commit gate out in several places; two of
+  // them dropped the scripts type-check the others (and release.sh) run.
+  it('every CONTRIBUTING.md pre-commit command line includes typecheck:scripts', () => {
+    const doc = fs.readFileSync(path.join(ROOT, 'CONTRIBUTING.md'), 'utf-8');
+    const gateLines = doc.split('\n').filter((l) => l.includes('pnpm run lint &&'));
+    expect(gateLines.length).toBeGreaterThanOrEqual(4);
+    for (const line of gateLines) expect(line).toContain('pnpm run typecheck:scripts');
+  });
 
   // Org policy: never suggest the web login flow -- it overwrites the
   // automation token in ~/.npmrc with a 2FA-bound session and the next

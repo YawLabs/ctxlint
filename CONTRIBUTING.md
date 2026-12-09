@@ -58,7 +58,7 @@ pnpm run test:run
 If you're an AI agent (Claude Code, Copilot, Cursor, etc.) submitting a PR:
 
 1. **Fork the repo** and work on a branch, then open a PR. `main` has no branch protection, but only maintainers can push to this repo, so outside changes arrive as PRs. (The maintainer's own agents commit and push directly, per `CLAUDE.md`.)
-2. **Always run `pnpm run format && pnpm run lint && pnpm exec tsc --noEmit && pnpm run test:run`** before committing. Do not skip this.
+2. **Always run `pnpm run format && pnpm run lint && pnpm run typecheck:scripts && pnpm exec tsc --noEmit && pnpm run test:run`** before committing. Do not skip this.
 3. **Do not add unrelated changes** — no drive-by refactors, no extra comments, no unrelated formatting fixes.
 4. **PR description must explain the change clearly** — what problem does it solve, how does it work, how was it tested.
 5. **One logical change per PR.** If you're fixing a bug and adding a feature, that's two PRs.
@@ -167,7 +167,7 @@ After editing a catalog, run `node scripts/generate-catalog-prose.mjs` (or `pnpm
 
 ### 6. Ship it
 
-- `pnpm run format && pnpm run lint && pnpm exec tsc --noEmit && pnpm run test:run` (the test scripts build first) — confirm everything is green before committing.
+- `pnpm run format && pnpm run lint && pnpm run typecheck:scripts && pnpm exec tsc --noEmit && pnpm run test:run` (the test scripts build first) — confirm everything is green before committing.
 - The commit message should call out the new rule IDs and whether they're stable or experimental.
 - New **stable** check → minor bump; new **experimental** check → patch bump. Per the versioning policy in `CHANGELOG.md`.
 

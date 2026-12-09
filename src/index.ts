@@ -7,11 +7,11 @@
 // `--clientProcessId=N`), which it would reject as unknown options. Nothing
 // here writes to stdout: in both server modes it carries the JSON-RPC stream.
 
-// CLI options that consume the next argv entry as their value. `--checks
-// --lsp` is the checks list "--lsp", not a request for LSP mode, so a mode flag
-// only counts as a standalone option. Must list every `<value>` option
-// declared in src/cli.ts (entry.test.ts pins this against --help).
-const VALUE_OPTIONS = new Set(['--checks', '--format', '--ignore', '--config', '--depth']);
+import { VALUE_OPTIONS } from './utils/cli-options.js';
+
+// VALUE_OPTIONS: options that consume the next argv entry as their value.
+// `--checks --lsp` is the checks list "--lsp", not a request for LSP mode, so a
+// mode flag only counts as a standalone option.
 
 // Present anywhere as a standalone option, these hand the run to commander,
 // which prints help / the version and exits -- never starting a server.

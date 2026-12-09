@@ -39,6 +39,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFloor } from './check-oam-floor.mjs';
+import { isMainModule } from './lib/main-module.mjs';
 import { discoverOamPaths } from './lib/oam-discovery.mjs';
 import { atLeast, compareVersions, parseOamVersionOutput } from './lib/semver.mjs';
 
@@ -181,4 +182,8 @@ async function main() {
   verdict[0](verdict[1]);
 }
 
-await main();
+// Only run when invoked directly (see scripts/lib/main-module.mjs), so importing
+// this file never launches oam.
+if (isMainModule(process.argv[1], import.meta.url)) {
+  await main();
+}

@@ -1,16 +1,25 @@
-// Lazy tiktoken: don't pay the ~5MB WASM cost until countTokens is actually
-// called. Earlier versions imported at module top-level, which hoisted the
-// import into the CLI's init path and charged every `--version` / `--help`
-// invocation. The first countTokens() call pays the one-time load
-// synchronously (there is no window where a count is served before tiktoken is
-// ready). The charset-aware fallback (approximateTokens below) is used only
-// when tiktoken cannot be loaded or throws.
+// Shipped behaviour: tiktoken is only a devDependency, so the published
+// package does not bring it along (entry.test.ts pins it out of
+// `dependencies`). The bundle loads it through createRequire, which esbuild
+// leaves as a runtime lookup that walks up node_modules from the install
+// location -- so an installed ctxlint normally counts with approximateTokens
+// below (chars/4, dense scripts at 1 token per codepoint), but uses cl100k_base
+// whenever tiktoken is resolvable from there (for example, the host project
+// depends on it and npm hoisted it). Counts therefore depend on the
+// environment; tokenizerName() reports which counter is in use so output never
+// claims cl100k for an estimate.
 //
-// Accuracy: counts come from cl100k_base (tiktoken's encoding for 'gpt-4'),
-// a proxy for Claude's unpublished tokenizer -- expect ~10-20% divergence on
-// prose and more on code. Token budgets compared against these counts are
-// soft estimates of Claude-loaded context, not exact costs; thresholds
-// downstream should carry that tolerance, not treat counts as exact.
+// Where tiktoken DOES resolve -- including this repo's own tests and dev
+// runs -- counts come from cl100k_base (tiktoken's encoding for 'gpt-4'). Its
+// ~5MB WASM is loaded lazily, on the first countTokens() call, so `--version`
+// / `--help` never pay for it; that first call loads synchronously, so no count is served
+// before the encoder is ready.
+//
+// Accuracy: both are proxies for Claude's unpublished tokenizer. Expect
+// cl100k to diverge ~10-20% on prose and more on code, and the estimate to
+// diverge further. Token budgets compared against these counts are soft
+// estimates of Claude-loaded context, not exact costs; thresholds downstream
+// should carry that tolerance, not treat counts as exact.
 
 import { createRequire } from 'node:module';
 
@@ -92,6 +101,15 @@ export function countTokens(text: string): number {
   } catch {
     return approximateTokens(text);
   }
+}
+
+// Which counter countTokens() uses in this process: 'cl100k_base' when tiktoken
+// resolved and its encoder built, 'estimate' when counts come from
+// approximateTokens. Reporters print this instead of assuming cl100k. Calling
+// it loads tiktoken if it has not loaded yet (the same lazy load countTokens
+// does), so call it after counting, not on a path that must stay cheap.
+export function tokenizerName(): 'cl100k_base' | 'estimate' {
+  return getEncoder() ? 'cl100k_base' : 'estimate';
 }
 
 export function freeEncoder(): void {

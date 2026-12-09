@@ -6,6 +6,7 @@ import {
   freeEncoder,
   keepEncoderAlive,
   forceFreeEncoder,
+  tokenizerName,
 } from '../tokens.js';
 
 describe('countTokens', () => {
@@ -111,12 +112,44 @@ describe('encoder construction failure', () => {
         fresh.countTokens('second call');
         // ...and the throwing constructor is attempted once, not per call.
         expect(constructorCalls).toBe(1);
+        // The fallback is reported as an estimate, never as cl100k.
+        expect(fresh.tokenizerName()).toBe('estimate');
       } finally {
         mod.exports = originalExports;
         vi.resetModules();
       }
     },
   );
+});
+
+describe('tokenizerName', () => {
+  // Reporters print this instead of a hardcoded cl100k claim, so it must
+  // match what countTokens actually used.
+  it.skipIf(!tiktokenPath)('reports cl100k_base when tiktoken resolves', () => {
+    expect(tokenizerName()).toBe('cl100k_base');
+  });
+
+  it.skipIf(!tiktokenPath)('reports estimate when tiktoken cannot be resolved', async () => {
+    const req = createRequire(import.meta.url);
+    const resolved = tiktokenPath as string;
+    req(resolved);
+    const mod = req.cache[resolved];
+    expect(mod, 'tiktoken should be in the CJS require cache after req()').toBeTruthy();
+    if (!mod) return;
+    const originalExports = mod.exports;
+    // An exports object without encoding_for_model makes the lazy load yield
+    // no encoder -- the same state as tiktoken missing from node_modules.
+    mod.exports = {};
+    try {
+      vi.resetModules();
+      const fresh = await import('../tokens.js');
+      expect(fresh.tokenizerName()).toBe('estimate');
+      expect(fresh.countTokens('hello world!')).toBe(fresh.approximateTokens('hello world!'));
+    } finally {
+      mod.exports = originalExports;
+      vi.resetModules();
+    }
+  });
 });
 
 describe('freeEncoder', () => {

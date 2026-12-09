@@ -8,6 +8,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { atLeast, compareVersions, parseVersion } from '../../scripts/lib/semver.mjs';
 // @ts-expect-error scripts/lib is plain JS with no type declarations
 import { isMainModule } from '../../scripts/lib/main-module.mjs';
+import {
+  applyCountsToSpec,
+  specCountHeaders,
+  // @ts-expect-error scripts are plain JS with no type declarations
+} from '../../scripts/generate-catalog-prose.mjs';
 
 // The shared helpers in scripts/lib. The launcher's own copies are held to
 // these in launcher.test.ts; the floor checkers are covered through their
@@ -65,5 +70,46 @@ describe('scripts/lib/main-module.mjs', () => {
       { cwd: link, encoding: 'utf8' },
     );
     expect(stdout).toContain('Catalog-derived prose is in sync.');
+  });
+  // verify-oam-floor.mjs called main() unconditionally, so importing it (for a
+  // helper, or from a test) launched oam. Every script with a main() gates it.
+  it('every script that defines main() runs it only behind isMainModule', () => {
+    const scripts = fs.readdirSync(path.join(ROOT, 'scripts')).filter((f) => f.endsWith('.mjs'));
+    const withMain = scripts.filter((f) =>
+      /^(?:async )?function main\(/m.test(fs.readFileSync(path.join(ROOT, 'scripts', f), 'utf8')),
+    );
+    expect(withMain).toContain('verify-oam-floor.mjs');
+    for (const f of withMain) {
+      const src = fs.readFileSync(path.join(ROOT, 'scripts', f), 'utf8');
+      expect(src, f).toMatch(/^if \(isMainModule\(process\.argv\[1\], import\.meta\.url\)\) \{$/m);
+      expect(src, f).not.toMatch(/^(?:await )?main\(\);?$/m);
+    }
+  });
+});
+
+describe('scripts/generate-catalog-prose.mjs total-header guard', () => {
+  // A multi-category spec states its total with "organized into"; an "N rules
+  // in M categories" sentence beside it is a subset count. It used to be
+  // rewritten to the catalog total (and then passed --check forever).
+  const body =
+    '- 43 lint rules organized into 12 categories\n\n' +
+    'The security family: 6 rules in 2 categories.\n';
+
+  it('rewrites the total header but leaves a subset sentence alone', () => {
+    expect(applyCountsToSpec(body, 44, ['a', 'b', 'c'])).toBe(
+      '- 44 lint rules organized into 3 categories\n\n' +
+        'The security family: 6 rules in 2 categories.\n',
+    );
+  });
+
+  it('specCountHeaders does not report the subset sentence as a header', () => {
+    expect(specCountHeaders(body)).toEqual([{ rules: 43, categories: 12 }]);
+  });
+
+  it('still treats "in N categories" as the total in a spec with no "organized into" header', () => {
+    expect(applyCountsToSpec('13 rules in 1 category (`session`)', 14, ['session'])).toBe(
+      '14 rules in 1 category (`session`)',
+    );
+    expect(specCountHeaders('13 rules in 1 category')).toEqual([{ rules: 13, categories: 1 }]);
   });
 });

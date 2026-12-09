@@ -8,6 +8,7 @@ import { formatText, formatJson, formatTokenReport, formatSarif } from './core/r
 import { applyFixes } from './core/fixer.js';
 import { freeEncoder } from './utils/tokens.js';
 import { resetGit } from './utils/git.js';
+import { VALUE_OPTIONS } from './utils/cli-options.js';
 import { IGNORED_DIRS, resetPackageJsonCache } from './utils/fs.js';
 import { loadConfig, loadConfigFromExplicitPath } from './core/config.js';
 import { scanForContextFiles, scanForMcpConfigs } from './core/scanner.js';
@@ -410,9 +411,6 @@ export async function runCli() {
  */
 const HOOK_COMMAND_RE =
   /^([^#\r\n]*\bnpx[ \t]+)(?:(-y|--yes)[ \t]+)?@yawlabs\/ctxlint(?:@(\d+\.\d+\.\d+))?([^\r\n]*)/gm;
-
-/** ctxlint options that take a value, so the value is not read as the path. */
-const VALUE_OPTIONS = new Set(['--checks', '--format', '--ignore', '--config', '--depth']);
 
 /**
  * The hook command for the project at `target` (relative to the repo root,
@@ -964,13 +962,36 @@ async function watchProject(
 }
 
 /**
- * Parse `--depth`. 0 is a valid value (root-only scan), so the fallback test
- * is NaN, not falsiness -- `parseInt('0') || 2` used to silently coerce a
- * requested 0 back to the default. Clamped to [0, 10].
+ * Parse `--depth`: a non-negative integer, capped at 10. 0 is valid (root-only
+ * scan). Anything else -- `abc`, `-1`, `1.5` -- exits 2 like a bad --checks
+ * name: it used to fall back to the default (or clamp a negative to 0), so a
+ * typo'd depth silently scanned a different tree than the one asked for.
+ * `--depth` is fixed across a watch session, so the initial run is the only
+ * place this can fail.
  */
 function resolveDepth(raw: string): number {
-  const parsed = parseInt(raw, 10);
-  return Number.isNaN(parsed) ? 2 : Math.max(0, Math.min(parsed, 10));
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    console.error(`Error: --depth must be a non-negative integer, got "${raw}"`);
+    process.exit(2);
+  }
+  return Math.min(parseInt(trimmed, 10), 10);
+}
+
+/**
+ * `--tokens` prints a text table, so it cannot honour a machine format: stdout
+ * in json / sarif mode must carry only the payload. Rejected (exit 2) rather
+ * than silently printing text where a JSON document was asked for; the JSON
+ * report already carries each file's `tokens` and `summary.totalTokens`.
+ */
+function validateTokensFormat(opts: Record<string, unknown>): void {
+  if (opts.tokens && opts.format !== 'text') {
+    console.error(
+      `Error: --tokens prints a text report and cannot be combined with --format ${String(opts.format)}. ` +
+        'The JSON report already includes per-file `tokens` and `summary.totalTokens`.',
+    );
+    process.exit(2);
+  }
 }
 
 interface ResolvedSession {
@@ -999,6 +1020,7 @@ function resolveSession(
   opts: Record<string, unknown>,
   throwOnConfigError = false,
 ): ResolvedSession {
+  validateTokensFormat(opts);
   const configPath = opts.config ? path.resolve(opts.config as string) : undefined;
   const config = configPath
     ? loadConfigFromPath(configPath, throwOnConfigError)

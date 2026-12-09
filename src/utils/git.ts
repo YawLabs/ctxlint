@@ -78,8 +78,9 @@ function normalizePath(p: string, projectRoot?: string): string {
  *
  * A null result drops only THAT path from the server-side filter; the path is
  * still returned in the caller-facing map and still counts 0 via the in-process
- * pass. When every path returns null the caller omits `--` and falls back to
- * the unfiltered log (correct, just without the memory win).
+ * pass. When every path returns null every count is 0, so the caller skips
+ * the git call entirely (an unfiltered log would only stream history that
+ * cannot match).
  *
  * Unlike normalizePath this does NOT lowercase -- git pathspec matching is
  * case-sensitive against the stored tree, so casing is folded with the
@@ -162,10 +163,15 @@ export function memoProbe(
   return result;
 }
 
+/**
+ * True inside a git work tree. `--is-inside-work-tree` exits 0 and prints
+ * `false` in a bare repo or inside the `.git` dir itself -- there is no work
+ * tree to read file history against there, so only the literal `true` counts.
+ */
 export function isGitRepo(projectRoot: string): Promise<boolean> {
   return memoProbe(isRepoMemo, projectRoot, async () => {
-    await simpleGit(projectRoot).revparse(['--is-inside-work-tree']);
-    return true;
+    const out = await simpleGit(projectRoot).revparse(['--is-inside-work-tree']);
+    return out.trim() === 'true';
   });
 }
 
@@ -188,7 +194,12 @@ const FULL_HASH = '(?:[0-9a-f]{64}|[0-9a-f]{40})';
 export interface LastCommit {
   /** Full commit hash. */
   hash: string;
-  /** Author date of that commit. */
+  /**
+   * Committer date of that commit: when this version of the file landed on
+   * the branch. Author date survives a rebase / cherry-pick unchanged, so a doc
+   * rebased onto main today would read as months old; committer date also
+   * tracks the topological order the `<hash>..HEAD` activity range walks.
+   */
   date: Date;
 }
 
@@ -201,20 +212,13 @@ export async function getFileLastCommit(
   filePath: string,
 ): Promise<LastCommit | null> {
   try {
-    const raw = await getGit(projectRoot).raw(['log', '-1', '--format=%H %aI', '--', filePath]);
+    const raw = await getGit(projectRoot).raw(['log', '-1', '--format=%H %cI', '--', filePath]);
     const m = raw.trim().match(new RegExp(`^(${FULL_HASH}) (\\S+)$`));
     if (!m) return null;
     return { hash: m[1], date: new Date(m[2]) };
   } catch {
     return null;
   }
-}
-
-export async function getFileLastModified(
-  projectRoot: string,
-  filePath: string,
-): Promise<Date | null> {
-  return (await getFileLastCommit(projectRoot, filePath))?.date ?? null;
 }
 
 export interface CommitActivity {
@@ -280,13 +284,15 @@ export async function getCommitActivity(
     // so git only logs commits that touch them, rather than streaming the whole
     // history into memory to be filtered below. Globs and root-escaping refs
     // are dropped from the pathspec (see toGitPathspec) and still count via the
-    // in-process pass. When nothing is server-filterable we omit `--` and log
-    // unfiltered -- the in-process pass keeps counts correct.
+    // in-process pass. When nothing is server-filterable every path counts 0
+    // (a glob is compared literally, an outside-root ref is dropped by
+    // --relative), so skip git rather than log the whole history unfiltered.
     const pathspecs: string[] = [];
     for (const p of paths) {
       const spec = toGitPathspec(p, projectRoot);
       if (spec) pathspecs.push(spec);
     }
+    if (pathspecs.length === 0) return { perPath: out, distinctCommits: 0 };
 
     const logArgs = [
       // Git's default core.quotePath=true wraps non-ASCII paths in quotes
@@ -365,18 +371,6 @@ export async function getCommitActivity(
     out.set(original, counts.get(normalized) ?? 0);
   }
   return { perPath: out, distinctCommits };
-}
-
-/**
- * Per-path commit counts since `since`. Thin wrapper over getCommitActivity
- * for callers that do not need the distinct-commit total.
- */
-export async function getCommitsSinceBatch(
-  projectRoot: string,
-  paths: string[],
-  since: Date | { commit: string },
-): Promise<Map<string, number>> {
-  return (await getCommitActivity(projectRoot, paths, since)).perPath;
 }
 
 export interface RenameInfo {
@@ -543,6 +537,10 @@ function bareFilename(p: string): string | undefined {
  * With `targetPath`, returns the rename whose source matches it (see
  * lookupRename for the exact-then-unique-basename contract and the chain
  * following). With no `targetPath` the first parsable rename wins.
+ *
+ * Exported for tests: the pure seam the parser / lookup suites drive with
+ * captured `git log` output. Production goes through findRenames /
+ * findRenamesBatch, which share lookupRename.
  */
 export function parseRenameLog(result: string, targetPath?: string): RenameInfo | null {
   const parsed = parseRenameLogAll(result);
@@ -677,7 +675,7 @@ export interface FindRenamesOptions {
  * Re-express a repo-root-relative path relative to the `--show-prefix` dir
  * (`prefix` is git's form: forward slashes, trailing slash, '' at the root).
  */
-export function fromRepoToProject(prefix: string, repoPath: string): string {
+function fromRepoToProject(prefix: string, repoPath: string): string {
   if (!prefix) return repoPath;
   if (repoPath.startsWith(prefix)) return repoPath.slice(prefix.length);
   return path.posix.relative(prefix.replace(/\/$/, ''), repoPath);

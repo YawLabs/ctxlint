@@ -17,6 +17,8 @@
 #
 # Prerequisites (pre-flight checks each before anything is touched):
 #   - Node.js 20+, pnpm, npm, jq, gh and curl on PATH
+#   - dependencies installed (pnpm install): tsc and prettier run from
+#     node_modules/.bin, and this script does not install them
 #   - npm authenticated (npm whoami)
 #   - gh CLI authenticated (gh auth status)
 #   - on main, with origin/main not ahead of it
@@ -295,7 +297,7 @@ done
 npm whoami >/dev/null 2>&1 \
   || fail "npm is not authenticated ('npm whoami' failed). The automation token in ~/.npmrc is missing or stale: restore it (the //registry.npmjs.org/:_authToken line). Do NOT re-auth via the web login flow -- it overwrites the automation token with a 2FA-bound session."
 gh auth status >/dev/null 2>&1 || fail "gh is not authenticated ('gh auth status' failed) -- step 7 and the MCP Registry login in step 8 need it"
-info "Tools and logins: node, pnpm, npm (authenticated), jq, gh (authenticated), curl"
+info "Tools and logins: node, pnpm, npm (authenticated), jq, gh (authenticated), curl, node_modules/.bin (tsc, prettier)"
 
 # The release commit is pushed to origin's main, so it has to be made on main
 # and on top of origin/main: on a branch behind it the push of main is
@@ -499,6 +501,8 @@ YAW_FLOOR_OUT=$(node scripts/check-yaw-mcp-floor.mjs 2>&1) || {
 printf '%s\n' "$YAW_FLOOR_OUT"
 if grep -q "WARNING" <<< "$YAW_FLOOR_OUT"; then
   warn "Yaw MCP floor is behind the latest @yawlabs/mcp -- continuing"
+elif grep -q "staleness not checked" <<< "$YAW_FLOOR_OUT"; then
+  warn "Yaw MCP floor staleness NOT checked (npm registry unreachable) -- no drift, but the floor may be behind the latest @yawlabs/mcp"
 else
   info "Yaw MCP floor has no drift"
 fi
@@ -512,7 +516,10 @@ fi
 # and --min-grade A fail the release on any required failure or a grade below A.
 # The run is local stdio and needs no network; a missing install and any
 # skipped test are warnings, never a silent pass.
-MCPC=node_modules/.bin/mcp-compliance
+# Optional on purpose (a missing install warns, below), so it stays out of
+# pre-flight's hard-fail `for tool in` loop -- which is also why it is not
+# written as a quoted "$BIN/..." path like the tools that loop requires.
+MCPC=$BIN/mcp-compliance
 if [ ! -x "$MCPC" ]; then
   warn "mcp-compliance is not installed (pnpm install) -- compliance NOT graded, badge NOT refreshed"
 else
@@ -598,6 +605,14 @@ info "Rebuilt dist with v${VERSION} baked"
 # Step 5: Commit, tag, and push
 # =============================================================================
 step 5 "Commit, tag, and push"
+
+# Re-read at this step boundary: pre-flight checked the branch, but steps 1-4
+# run for minutes, and a `git switch` in that window would commit and tag the
+# release on another branch, then push main without it.
+BRANCH=$(git rev-parse --abbrev-ref HEAD)
+if [ "$BRANCH" != "main" ]; then
+  fail "On branch '$BRANCH' at step 5 -- HEAD left main after pre-flight. Nothing is committed yet; git switch main, then re-run ./release.sh ${VERSION}."
+fi
 
 # Commit the release's own writes, and only those: RELEASE_FILES that exist.
 BUMP_FILES=()

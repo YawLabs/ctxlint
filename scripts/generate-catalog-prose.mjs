@@ -64,6 +64,26 @@ function usedCategoryIds(c) {
 }
 
 /**
+ * The total-count header pattern for `body`: "N rules organized into M
+ * categories" always; "N rules in M categor(y|ies)" only when the body has no
+ * "organized into" header. A multi-category spec states its total with
+ * "organized into", so an "in M categories" sentence beside it is a subset
+ * count that must be neither rewritten to the total nor checked against it.
+ * A spec without that phrasing (the single-category specs' "N rules in 1
+ * category") keeps "in" as its total header, including after its catalog
+ * gains a second category. Capture groups: 1 the rule count, 2 ` lint`,
+ * 3-4 whitespace, 5 the joiner, 6 whitespace, 7 the category count.
+ */
+function totalHeaderRe(body, flags) {
+  const organized = /\b\d+(?:\s+lint)?\s+rules\s+organized into\s+\d+\s+categor(?:y|ies)\b/i;
+  const joiner = organized.test(body) ? 'organized into' : 'organized into|in';
+  return new RegExp(
+    `\\b(\\d+)(\\s+lint)?(\\s+)rules(\\s+)(${joiner})(\\s+)(\\d+)\\s+categor(?:y|ies)\\b`,
+    flags,
+  );
+}
+
+/**
  * Rewrite a spec's count headers from the catalog (rules + categories).
  *
  * `categoryIds` is the catalog's used-category id list. The "N rules in the
@@ -73,6 +93,11 @@ function usedCategoryIds(c) {
  * a per-category subset sentence ("4 rules in the `frontmatter` category")
  * would be silently corrupted to the catalog TOTAL — and the corruption then
  * passes --check forever because the substitution is idempotent.
+ *
+ * The total header carries the same risk in a multi-category spec: "N rules
+ * in M categories" can be a subset sentence there ("the security family: 6
+ * rules in 2 categories"). See totalHeaderRe: once a spec carries the
+ * canonical "organized into" header, only that phrasing is the total.
  */
 export function applyCountsToSpec(body, rules, categoryIds) {
   const categories = categoryIds.length;
@@ -84,8 +109,8 @@ export function applyCountsToSpec(body, rules, categoryIds) {
   // so a catalog that gains or loses its second category cannot leave
   // "in 2 category" behind.
   out = out.replace(
-    /\b\d+(\s+lint)?(\s+)rules(\s+)(organized into|in)(\s+)\d+\s+categor(?:y|ies)\b/gi,
-    (_m, lint, s1, s2, joiner, s3) =>
+    totalHeaderRe(body, 'gi'),
+    (_m, _n, lint, s1, s2, joiner, s3) =>
       `${rules}${lint ?? ''}${s1}rules${s2}${joiner}${s3}${categories} ${noun}`,
   );
   if (categories === 1) {
@@ -99,15 +124,16 @@ export function applyCountsToSpec(body, rules, categoryIds) {
 }
 
 /**
- * Every rule-count header in a spec body, as {rules, categories} pairs, in
- * order. Exported for the catalog-consistency test, which requires at least
+ * Every rule-count header in a spec body (see totalHeaderRe), as {rules,
+ * categories} pairs, in order. Exported for the catalog-consistency test, which requires at least
  * one and requires ALL of them to agree with the catalog -- checking only the
  * first match let a second, stale header pass.
  */
 export function specCountHeaders(body) {
   const out = [];
-  const re = /\b(\d+)(?:\s+lint)?\s+rules\s+(?:organized into|in)\s+(\d+)\s+categor(?:y|ies)\b/gi;
-  for (const m of body.matchAll(re)) out.push({ rules: Number(m[1]), categories: Number(m[2]) });
+  for (const m of body.matchAll(totalHeaderRe(body, 'gi'))) {
+    out.push({ rules: Number(m[1]), categories: Number(m[7]) });
+  }
   return out;
 }
 

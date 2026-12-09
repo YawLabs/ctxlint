@@ -249,6 +249,27 @@ describe('release.sh local tools', () => {
       .split(/\s+/);
     for (const tool of new Set(tools)) expect(checked, tool).toContain(tool);
     expect(preflight()).toContain('[ -x "$BIN/$tool" ] || fail');
+    // "Before anything is written": the loop must run before the resume
+    // path's sync_version_files, the first thing pre-flight writes.
+    const loopAt = preflight().indexOf('for tool in ');
+    const syncAt = preflight().indexOf('  sync_version_files');
+    expect(syncAt).toBeGreaterThan(-1);
+    expect(loopAt).toBeGreaterThan(-1);
+    expect(loopAt).toBeLessThan(syncAt);
+  });
+
+  // mcp-compliance is optional (a missing install warns), so it must not be
+  // swept into the hard-fail loop above -- but it is still run by path.
+  it('runs mcp-compliance by path, outside the required-tool loop', () => {
+    expect(stepBody(3)).toMatch(/^MCPC=\$BIN\/mcp-compliance$/m);
+    expect(preflight().match(/for tool in ([^;]+); do/)![1]).not.toContain('mcp-compliance');
+  });
+
+  it('names the installed node_modules in the prerequisites and the pre-flight summary', () => {
+    expect(between('# Prerequisites', '# ====')).toMatch(
+      /pnpm install[^\n]*\n[^\n]*node_modules\/\.bin/,
+    );
+    expect(preflight()).toMatch(/info "Tools and logins: [^"]*node_modules\/\.bin/);
   });
 });
 
@@ -259,6 +280,25 @@ describe('release.sh steps', () => {
     expect(sync.indexOf('"$BIN/prettier" --write server.json')).toBeGreaterThan(
       sync.indexOf('jq '),
     );
+  });
+
+  // Pre-flight's branch check is minutes old by step 5; a switch in between
+  // would commit and tag the release off main.
+  it('re-checks the branch at the top of step 5, before committing', () => {
+    const step5 = stepBody(5);
+    const recheck = step5.indexOf('BRANCH=$(git rev-parse --abbrev-ref HEAD)');
+    expect(recheck).toBeGreaterThan(-1);
+    expect(step5.indexOf('if [ "$BRANCH" != "main" ]; then')).toBeGreaterThan(recheck);
+    expect(recheck).toBeLessThan(step5.indexOf('git commit'));
+  });
+
+  it('does not call the Yaw MCP floor current when the registry could not be read', () => {
+    const step3 = stepBody(3);
+    const yaw = step3.slice(step3.indexOf('YAW_FLOOR_OUT=$('));
+    expect(yaw).toMatch(
+      /elif grep -q "staleness not checked" <<< "\$YAW_FLOOR_OUT"; then\n\s*warn /,
+    );
+    expect(yaw.indexOf('staleness not checked')).toBeLessThan(yaw.indexOf('no drift"'));
   });
 
   it('re-reads the version at step 4 and prettier-checks what step 4 wrote', () => {

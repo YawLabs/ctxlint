@@ -5,13 +5,21 @@ import * as path from 'node:path';
 import { simpleGit } from 'simple-git';
 import {
   getCommitActivity,
-  getCommitsSinceBatch,
   getFileLastCommit,
   isGitRepo,
   isShallowRepo,
   memoProbe,
   resetGit,
 } from '../git.js';
+
+/** Per-path counts only (the distinct-commit total is covered separately). */
+async function getCommitsSinceBatch(
+  root: string,
+  paths: string[],
+  since: Date | { commit: string },
+): Promise<Map<string, number>> {
+  return (await getCommitActivity(root, paths, since)).perPath;
+}
 
 let tmpDir: string;
 let realTmpDir: string;
@@ -59,7 +67,7 @@ afterEach(async () => {
 
 // Real-git tests against tmpdir repos -- on Windows the fork+exec for each
 // git call is slow enough that the default 5000ms per-test budget gets thin.
-describe('getCommitsSinceBatch path normalization', { timeout: 30000 }, () => {
+describe('getCommitActivity path normalization', { timeout: 30000 }, () => {
   it('matches a plain relative path against git output', async () => {
     const before = new Date(Date.now() - 60 * 1000);
     await commit('add foo', [{ rel: 'src/foo.ts', body: 'export const a = 1;' }]);
@@ -353,7 +361,7 @@ describe('repo probes', { timeout: 60000 }, () => {
     }
   });
 
-  it('getFileLastCommit returns the full hash and author date of the last touching commit', async () => {
+  it('getFileLastCommit returns the full hash and date of the last touching commit', async () => {
     await commit('one', [{ rel: 'CLAUDE.md', body: '1' }]);
     const head = (await simpleGit(realTmpDir).revparse(['HEAD'])).trim();
     await commit('two', [{ rel: 'other.txt', body: '2' }]);
@@ -361,5 +369,28 @@ describe('repo probes', { timeout: 60000 }, () => {
     expect(last?.hash).toBe(head);
     expect(Number.isNaN(last!.date.getTime())).toBe(false);
     expect(await getFileLastCommit(realTmpDir, 'never.md')).toBeNull();
+  });
+
+  it("getFileLastCommit dates by committer date, not a rebased commit's old author date", async () => {
+    fs.writeFileSync(path.join(realTmpDir, 'CLAUDE.md'), '1');
+    const git = simpleGit(realTmpDir);
+    await git.add('CLAUDE.md');
+    // A rebase / cherry-pick keeps the original author date and stamps a new
+    // committer date: model that directly (`--date` sets the author date only).
+    await git.raw(['commit', '-m', 'old authorship, landed now', '--date', '2020-01-01T00:00:00Z']);
+    const last = await getFileLastCommit(realTmpDir, 'CLAUDE.md');
+    expect(last!.date.getUTCFullYear()).toBeGreaterThan(2020);
+    expect(Date.now() - last!.date.getTime()).toBeLessThan(24 * 60 * 60 * 1000);
+  });
+
+  it('isGitRepo is false in a bare repo, where --is-inside-work-tree prints "false"', async () => {
+    const bare = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ctxlint-bare-')));
+    try {
+      await simpleGit(bare).raw(['init', '--bare']);
+      expect((await simpleGit(bare).revparse(['--is-inside-work-tree'])).trim()).toBe('false');
+      expect(await isGitRepo(bare)).toBe(false);
+    } finally {
+      fs.rmSync(bare, { recursive: true, force: true });
+    }
   });
 });

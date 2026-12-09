@@ -6,7 +6,6 @@ import { simpleGit } from 'simple-git';
 import {
   findRenames,
   findRenamesBatch,
-  fromRepoToProject,
   parseRenameLog,
   parseRenameLogAll,
   resetGit,
@@ -679,12 +678,6 @@ describe('findRenames / findRenamesBatch agreement (real git)', { timeout: 60000
     });
     // The default stays repo-root-relative.
     expect(await findRenames(pkg, 'src/old.ts')).toMatchObject({ newPath: 'pkg/src/new.ts' });
-  });
-
-  it('fromRepoToProject re-expresses repo paths against the --show-prefix dir', () => {
-    expect(fromRepoToProject('', 'a/b.ts')).toBe('a/b.ts');
-    expect(fromRepoToProject('pkg/', 'pkg/src/x.ts')).toBe('src/x.ts');
-    expect(fromRepoToProject('pkg/', 'shared/x.ts')).toBe('../shared/x.ts');
   });
 
   it('follows a two-step rename to the file that exists now', async () => {
