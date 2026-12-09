@@ -29,8 +29,8 @@ describe('release.sh MCP Registry calls', () => {
   // token: mcp_login_fail says so, where a bare fail would blame the token.
   it('fails a first login through mcp_login_fail', () => {
     expect(releaseSh).toMatch(/^mcp_login_fail\(\) \{$/m);
-    expect(releaseSh).toMatch(/mcp_login_fail "mcp-publisher (OIDC )?login failed/);
-    expect(releaseSh).not.toMatch(/\bfail "mcp-publisher (OIDC )?login failed/);
+    expect(releaseSh).toMatch(/mcp_login_fail "mcp-publisher login failed/);
+    expect(releaseSh).not.toMatch(/\bfail "mcp-publisher login failed/);
     // The registry decides the namespace grant at login but refuses only at
     // publish, so a login failure that names a token scope blames something
     // that cannot cause it.
@@ -85,6 +85,15 @@ describe('release.sh MCP Registry calls', () => {
     expect(logins.length).toBe(3);
     for (const login of logins)
       expect(login).toMatch(/login github -token "\$MCP_REGISTRY_LOGIN_TOKEN"/);
+  });
+
+  // mcp-publisher reads MCP_GITHUB_TOKEN when -token is empty (github-at.go,
+  // v1.3.6 through v1.8.23); a comment saying otherwise misleads whoever next
+  // weighs moving the token off the command line.
+  it('does not claim mcp-publisher reads no token env var', () => {
+    const prose = releaseSh.replace(/\n\s*#\s*/g, ' ');
+    expect(prose).not.toMatch(/reads no token env|only non-interactive input/);
+    expect(prose).toContain('MCP_GITHUB_TOKEN when -token is empty');
   });
 
   // The first mcp_bounded call sets the limit up; a flag inherited from the

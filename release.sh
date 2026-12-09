@@ -242,10 +242,7 @@ sync_version_files() {
 # biome at all, so none of that can happen here.
 #
 # So setting this skips a WORKING gate, and nothing re-checks it afterwards:
-# there is no CI -- `.github/` holds only CODEOWNERS, no `workflows/` directory
-# exists, and `gh api repos/YawLabs/ctxlint/actions/permissions --jq .enabled`
-# returns false (checked 2026-09-11), so Actions could not run a workflow even
-# if one were added. This script is the only thing that ever runs eslint on
+# there is no CI, and this script is the only thing that ever runs eslint on
 # this code. What SKIP_LINT really buys is a release whose lint findings were
 # never looked at. Explicit last resort only, and needing it is a bug to fix
 # rather than a step to skip.
@@ -487,8 +484,8 @@ fi
 # 1 itself and prints the child's raw status -- 3221225477 (0xC0000005) on
 # Windows. A bash exit status is 0-255, so that number can only be matched in
 # the output, never in $?. Nothing downstream re-checks it either -- there is no
-# CI (no .github/workflows, and GitHub Actions is disabled on the repo) -- so
-# continuing would publish on a gate that never ran. It fails the release.
+# CI -- so continuing would publish on a gate that never ran. It fails the
+# release.
 #
 # The output is still captured to a file rather than streamed, so that a crash
 # cannot masquerade as "lint found problems" under `set -euo pipefail`; the
@@ -513,9 +510,7 @@ else
 fi
 rm -f "$LINT_OUT"
 
-# Type-check. Previously a distinct step in the (now removed) GitHub Actions
-# ci.yml / release.yml -- release.sh is the sole quality gate now, so it runs
-# here. Invoked by path (not `pnpm run`) so the MINGW64-ARM `pnpm run`
+# Type-check. release.sh is the only quality gate, so it runs here. Invoked by path (not `pnpm run`) so the MINGW64-ARM `pnpm run`
 # exit-segfault (platform-windows.md) cannot touch it, and not through `npx`
 # either (see BIN). The second run covers the plain-JS files tsconfig.json
 # does not: bin/ctxlint.mjs -- which ships -- scripts/ and build.mjs (checkJs;
@@ -1089,9 +1084,8 @@ else
     fi
   fi
 
-  # OIDC auth (used by the old release.yml) only works inside Actions; locally
-  # we use a GitHub PAT via `login github -token <PAT>`. At login the registry
-  # reads the org roles this token can see, and grants io.github.YawLabs/* only
+  # Log in with a GitHub PAT via `login github -token <PAT>`. At login the
+  # registry reads the org roles this token can see, and grants io.github.YawLabs/* only
   # to a YawLabs org Owner (read:org lets it read them; so do repo, user,
   # write:org and admin:org). It enforces the grant only at publish: a token
   # that cannot read the roles still logs in, and the publish gets a 403.
@@ -1099,9 +1093,12 @@ else
   # MCP_REGISTRY_TOKEN is checked again here, at the step boundary, by the
   # same resolve_registry_auth pre-flight ran: a classic PAT (ghp_) or a stop.
   # There is no `gh auth token` fallback: the registry refuses gh's gho_ token.
-  # The token goes on the command line (-token), the only non-interactive
-  # input mcp-publisher has; it is never echoed or logged here (the login's
-  # stdout goes to /dev/null).
+  # The token goes on the command line (-token), so it is visible in the
+  # process list for the second the login runs. mcp-publisher also reads
+  # MCP_GITHUB_TOKEN when -token is empty (github-at.go, v1.3.6 through
+  # v1.8.23); without either it starts the interactive device flow, whose
+  # session cannot publish an org namespace. The token is never echoed or
+  # logged here (the login's stdout goes to /dev/null).
   resolve_registry_auth
   mcp_bounded "$MP" login github -token "$MCP_REGISTRY_LOGIN_TOKEN" >/dev/null \
     || mcp_login_fail "mcp-publisher login failed -- its output is above. A 401 there is the registry refusing the token exchange: most often MCP_REGISTRY_TOKEN is invalid, expired or revoked, though the registry answers 401 when GitHub's own API fails too. A 429, a 5xx or a connection error is the registry or the network. ALREADY LANDED: npm @yawlabs/ctxlint@${VERSION} and GitHub release v${VERSION} -- ONLY the MCP Registry entry is missing. Re-running ./release.sh ${VERSION} is safe but redoes every gate of steps 1-3 for this one call, so once the cause is fixed, complete just this step with: cd '$SCRIPT_DIR' && '$MP' login github -token \"\$MCP_REGISTRY_TOKEN\" && '$MP' publish"

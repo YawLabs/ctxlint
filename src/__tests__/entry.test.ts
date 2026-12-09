@@ -608,11 +608,10 @@ describe('repo policy', () => {
     }
   });
 
-  // Org policy (GitHub Actions removed 2026-07): ctxlint runs no CI. release.sh
-  // is the sole pipeline. Guard against a workflow being reintroduced without
-  // revisiting the local-only release flow (release.sh step 6 would then try to
-  // hand the publish back off to CI).
-  it('has no GitHub Actions workflows (release.sh is the sole pipeline)', () => {
+  // Org policy: ctxlint runs no CI, and release.sh is the sole pipeline. Guard
+  // against a workflow file appearing without revisiting the local-only
+  // release flow.
+  it('has no workflow files (release.sh is the sole pipeline)', () => {
     const workflowsDir = path.join(ROOT, '.github', 'workflows');
     const present = fs.existsSync(workflowsDir)
       ? fs.readdirSync(workflowsDir).filter((f) => /\.ya?ml$/.test(f))
@@ -620,21 +619,16 @@ describe('repo policy', () => {
     expect(present).toEqual([]);
   });
 
-  // Nothing-lost guarantee for the removed ci.yml / release.yml: every gate
-  // those workflows ran (lint, `tsc --noEmit`, build, the test suite) plus the
-  // npm publish must live in release.sh, which now runs on the workstation.
-  // The type-check especially -- it was a distinct workflow step release.sh
-  // previously lacked, and its loss would be silent (tsc doesn't run under
-  // vitest).
-  it('release.sh carries every gate the removed workflows ran, and publishes locally', () => {
+  // With no CI, every gate (lint, `tsc --noEmit`, build, the test suite) plus
+  // the npm publish must live in release.sh. The type-check especially: its
+  // loss would be silent (tsc doesn't run under vitest).
+  it('release.sh carries every gate, and publishes locally', () => {
     const releaseSh = fs.readFileSync(path.join(ROOT, 'release.sh'), 'utf-8');
     expect(releaseSh).toMatch(/pnpm run lint/);
     expect(releaseSh).toMatch(/"\$BIN\/tsc" --noEmit/);
     expect(releaseSh).toMatch(/pnpm run build/);
     expect(releaseSh).toMatch(/pnpm run test:run/);
-    // The workstation publish path specifically -- a plain `npm publish --access
-    // public` NOT followed by --provenance. Guards against the local branch
-    // being removed while the (now dead) CI `--provenance` line lingers.
+    // The workstation publish: a plain `npm publish --access public`.
     expect(releaseSh).toMatch(/npm publish --access public(?! --provenance)/);
   });
 });
