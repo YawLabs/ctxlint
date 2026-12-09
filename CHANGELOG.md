@@ -8,6 +8,8 @@ See [Versioning policy](#versioning-policy) below.
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-08
+
 ### Security
 
 - **`mcp-security/empty-auth-credential` no longer echoes the Authorization value.** For a scheme glued to a ref (`Basic${USER}:password`) the message and suggestion named the whole header value, so a literal password after the ref reached CLI, SARIF and MCP output. They now name only the scheme and the ref.
