@@ -8,6 +8,8 @@ See [Versioning policy](#versioning-policy) below.
 
 ## [Unreleased]
 
+## [0.31.1] - 2026-12-16
+
 ### Changed
 
 - **The `ctxlint` launcher's oam floor is now 0.25.0, up from 0.23.1.** `OAM_MIN` tracks the latest oam release. An oam host at 0.24.0 or earlier now hands off or falls back to Node instead of running the CLI in-process. oam 0.25.0 is a package-manager release (lockfile, registry, `.npmrc` and the `add`/`install`/`update`/`remove` commands); `oam run`, `oam compile`, `oam check`, the node-flag tables and `oam self-update` are unchanged, and the launcher uses none of the package commands.
