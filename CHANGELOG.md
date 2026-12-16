@@ -8,6 +8,11 @@ See [Versioning policy](#versioning-policy) below.
 
 ## [Unreleased]
 
+### Changed
+
+- **The `ctxlint` launcher's oam floor is now 0.25.0, up from 0.23.1.** `OAM_MIN` tracks the latest oam release. An oam host at 0.24.0 or earlier now hands off or falls back to Node instead of running the CLI in-process. oam 0.25.0 is a package-manager release (lockfile, registry, `.npmrc` and the `add`/`install`/`update`/`remove` commands); `oam run`, `oam compile`, `oam check`, the node-flag tables and `oam self-update` are unchanged, and the launcher uses none of the package commands.
+- **Tested with Yaw MCP 1.2.10 or newer**, up from 1.1.18. The `@yawlabs/mcp-compliance` grader moves to `0.21.5` (exact), the version Yaw MCP 1.2.10 pins. Yaw MCP 1.2.8's `readOnly` tool policy refuses any tool whose `readOnlyHint` is not exactly true and `confirmDestructive` prompts only tools carrying `destructiveHint: true`; all seven ctxlint tools already carry both hints (`ctxlint_fix` is the only write: `readOnlyHint: false, destructiveHint: true`), so no server change is needed. The 0.21.5 grader's only change is that the legacy resources-read check accepts an empty `text: ""` content field as content.
+
 ## [0.31.0] - 2026-12-08
 
 ### Security

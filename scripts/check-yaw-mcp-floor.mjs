@@ -47,9 +47,9 @@ import { isMainModule } from './lib/main-module.mjs';
 import { compareVersions, parseVersion } from './lib/semver.mjs';
 
 /** The Yaw MCP release this server is tested with. Bump both together. */
-export const YAW_MCP_MIN = '1.1.18';
+export const YAW_MCP_MIN = '1.2.10';
 /** The @yawlabs/mcp-compliance range @yawlabs/mcp YAW_MCP_MIN pins. */
-export const YAW_MCP_COMPLIANCE_RANGE = '^0.20.4';
+export const YAW_MCP_COMPLIANCE_RANGE = '0.21.5';
 
 const args = process.argv.slice(2);
 const OFFLINE = args.includes('--offline');
