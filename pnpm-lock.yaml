@@ -218,8 +218,8 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(vitest@4.1.12)
       '@yawlabs/mcp-compliance':
-        specifier: ^0.20.4
-        version: 0.20.4(supports-color@7.2.0)
+        specifier: 0.21.5
+        version: 0.21.5(supports-color@7.2.0)
       chalk:
         specifier: ^5.6.2
         version: 5.6.2
@@ -807,8 +807,8 @@ packages:
   '@vitest/utils@4.1.12':
     resolution: {integrity: sha512-Q3awXrwOfEV+qc3WmO5ONyE0yO7Q1gQ9/oyHxGLZ/pl7N3NO/ZztqQwKLuwMkV+CA1JYSIeO3gkHnRDIo4AVaA==}
 
-  '@yawlabs/mcp-compliance@0.20.4':
-    resolution: {integrity: sha512-rEY/jP24WdgAPiMYdhsBvqwmxsCwWVRwSRpqQyPPl/1mPhXIaluJDokV2RnR67jS46fY0NFfyl3vkdPmtM5RYA==}
+  '@yawlabs/mcp-compliance@0.21.5':
+    resolution: {integrity: sha512-psiURCsKtR5IoP//7hFEtXWS3VcXDwboVM3H991ulLQvmSVndpTrW1DXdmvz626VhPw4iilnqcLXs6J+rVffeQ==}
     engines: {node: '>=20'}
     hasBin: true
 
@@ -1686,8 +1686,8 @@ packages:
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
 
-  undici@8.13.1:
-    resolution: {integrity: sha512-Kt7EaPjh0s93lJH/PmW3d5rhkcpUa6fS3jqZ7+YGxNd9L7Xy/i827xe4C2uhhq+pJebM4tQOl5AgHmW11G5Skg==}
+  undici@8.14.1:
+    resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
     engines: {node: '>=22.19.0'}
 
   unpipe@1.0.0:
@@ -2278,14 +2278,14 @@ snapshots:
       convert-source-map: 2.0.0
       tinyrainbow: 3.1.0
 
-  '@yawlabs/mcp-compliance@0.20.4(supports-color@7.2.0)':
+  '@yawlabs/mcp-compliance@0.21.5(supports-color@7.2.0)':
     dependencies:
       '@modelcontextprotocol/sdk': 1.32.2(supports-color@7.2.0)(zod@4.6.7)
       ajv: 8.20.0
       ajv-formats: 3.0.1
       chalk: 5.6.2
       commander: 14.0.3
-      undici: 8.13.1
+      undici: 8.14.1
       zod: 4.6.7
     transitivePeerDependencies:
       - '@cfworker/json-schema'
@@ -3169,7 +3169,7 @@ snapshots:
 
   undici-types@8.9.0: {}
 
-  undici@8.13.1: {}
+  undici@8.14.1: {}
 
   unpipe@1.0.0: {}
 
