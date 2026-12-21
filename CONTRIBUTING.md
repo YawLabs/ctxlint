@@ -34,22 +34,22 @@ pnpm run test:run
 
 ## Development Workflow
 
-| Command                          | What it does                                            |
-| -------------------------------- | ------------------------------------------------------- |
-| `pnpm install --frozen-lockfile` | Install dependencies exactly as locked                  |
-| `pnpm run build`                 | Bundle `src/` → `dist/index.js` via esbuild             |
-| `pnpm run dev`                   | Same as `build` — one-shot rebuild                      |
-| `pnpm test`                      | Run the test suite (vitest, watch mode)                 |
-| `pnpm run test:run`              | Run the test suite once (no watch)                      |
-| `pnpm run test:coverage`         | Run tests with v8 coverage report                       |
-| `pnpm run lint`                  | ESLint over `src/`, `bin/`, `scripts/` and `build.mjs`  |
-| `pnpm run typecheck:scripts`     | Type-check `bin/`, `scripts/` and `build.mjs` (checkJs) |
-| `pnpm run format`                | Auto-format via Prettier                                |
+| Command                          | What it does                                                            |
+| -------------------------------- | ----------------------------------------------------------------------- |
+| `pnpm install --frozen-lockfile` | Install dependencies exactly as locked                                  |
+| `pnpm run build`                 | Bundle `src/` → `dist/index.js` via esbuild                             |
+| `pnpm run dev`                   | Same as `build` — one-shot rebuild                                      |
+| `pnpm test`                      | Run the test suite (vitest, watch mode)                                 |
+| `pnpm run test:run`              | Run the test suite once (no watch)                                      |
+| `pnpm run test:coverage`         | Run tests with v8 coverage report                                       |
+| `pnpm run lint`                  | oxlint (`--type-aware`) over `src/`, `bin/`, `scripts/` and `build.mjs` |
+| `pnpm run typecheck:scripts`     | Type-check `bin/`, `scripts/` and `build.mjs` (checkJs)                 |
+| `pnpm run format`                | Auto-format via Prettier                                                |
 
 ## Code Style
 
 - TypeScript, strict mode
-- Formatting and linting are enforced by Prettier + ESLint — run `pnpm run format && pnpm run lint` and let the tooling handle it
+- Formatting and linting are enforced by Prettier + oxlint — run `pnpm run format && pnpm run lint` and let the tooling handle it
 - No unnecessary abstractions — keep code simple and direct
 - Add tests for new functionality
 

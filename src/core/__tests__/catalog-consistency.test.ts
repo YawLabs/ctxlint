@@ -1,7 +1,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import * as ts from 'typescript';
-import { describe, it, expect } from 'vitest';
+import * as tsAst from 'typescript/ast';
+import { API as TsApi } from 'typescript/sync';
+import { afterAll, describe, it, expect } from 'vitest';
 import { ALL_SESSION_CHECKS } from '../audit.js';
 import { CATALOGS, REPO_ROOT, readCatalog, ruleCount, type CatalogMeta } from '../catalog-meta.js';
 // The prose generator (build.mjs's source of truth) keeps its OWN duplicate
@@ -147,6 +148,26 @@ describe('catalog-meta.ts and generate-catalog-prose.mjs CATALOGS agree', () => 
 
 const CHECKS_DIR = path.join(REPO_ROOT, 'src', 'core', 'checks');
 
+// TypeScript 7 no longer exposes the classic in-process compiler API: the
+// `typescript` root export is a version stub, and parsing moved to a worker
+// reached through `typescript/sync` (AST node handles are proxies walked with
+// `typescript/ast`). One API session is opened for the whole test file, its
+// source-file leases are kept until the file's tests finish, and it is closed
+// in `afterAll`.
+const tsApi = new TsApi({ cwd: REPO_ROOT });
+const tsLeases: Array<{ dispose(): void }> = [];
+afterAll(() => {
+  for (const lease of tsLeases) lease.dispose();
+  tsApi.close();
+});
+
+/** Parse `text` as a TS source file in the worker; the lease is disposed in afterAll. */
+function parseText(fileName: string, text: string): tsAst.SourceFile {
+  const retained = tsApi.createSourceFile(fileName, text, { scriptKind: tsAst.ScriptKind.TS });
+  tsLeases.push(retained);
+  return retained.sourceFile;
+}
+
 type Pillar = 'context' | 'mcp-config' | 'agent-session' | 'agent-skill';
 
 interface EmitSite {
@@ -168,11 +189,13 @@ function compatible(a: Choice, b: Choice): boolean {
   return true;
 }
 
-function allNodes(sf: ts.SourceFile): ts.Node[] {
-  const out: ts.Node[] = [];
-  const visit = (n: ts.Node) => {
+function allNodes(sf: tsAst.SourceFile): tsAst.Node[] {
+  const out: tsAst.Node[] = [];
+  const visit = (n: tsAst.Node) => {
     out.push(n);
-    ts.forEachChild(n, visit);
+    n.forEachChild((child) => {
+      visit(child);
+    });
   };
   visit(sf);
   return out;
@@ -184,22 +207,26 @@ function allNodes(sf: ts.SourceFile): ts.Node[] {
  * emit-site shape fails this test until the resolver (and the catalog check
  * it feeds) is taught about it, instead of silently dropping out.
  */
-function resolveStrings(expr: ts.Expression, sf: ts.SourceFile, nodes: ts.Node[]): Choice[] {
+function resolveStrings(
+  expr: tsAst.Expression,
+  sf: tsAst.SourceFile,
+  nodes: tsAst.Node[],
+): Choice[] {
   const where = () =>
     `${path.relative(REPO_ROOT, sf.fileName)}:${sf.getLineAndCharacterOfPosition(expr.getStart(sf)).line + 1}`;
   if (
-    ts.isParenthesizedExpression(expr) ||
-    ts.isAsExpression(expr) ||
-    ts.isSatisfiesExpression(expr) ||
-    ts.isNonNullExpression(expr)
+    tsAst.isParenthesizedExpression(expr) ||
+    tsAst.isAsExpression(expr) ||
+    tsAst.isSatisfiesExpression(expr) ||
+    tsAst.isNonNullExpression(expr)
   ) {
     return resolveStrings(expr.expression, sf, nodes);
   }
-  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+  if (tsAst.isStringLiteral(expr) || tsAst.isNoSubstitutionTemplateLiteral(expr)) {
     return [{ value: expr.text, conds: {} }];
   }
-  if (expr.kind === ts.SyntaxKind.NullKeyword) return [];
-  if (ts.isConditionalExpression(expr)) {
+  if (expr.kind === tsAst.SyntaxKind.NullKeyword) return [];
+  if (tsAst.isConditionalExpression(expr)) {
     const cond = expr.condition.getText(sf);
     return [
       ...resolveStrings(expr.whenTrue, sf, nodes).map((c) => ({
@@ -212,48 +239,49 @@ function resolveStrings(expr: ts.Expression, sf: ts.SourceFile, nodes: ts.Node[]
       })),
     ];
   }
-  if (ts.isIdentifier(expr)) {
+  if (tsAst.isIdentifier(expr)) {
     const decls = nodes.filter(
-      (n): n is ts.VariableDeclaration =>
-        ts.isVariableDeclaration(n) &&
-        ts.isIdentifier(n.name) &&
+      (n): n is tsAst.VariableDeclaration =>
+        tsAst.isVariableDeclaration(n) &&
+        tsAst.isIdentifier(n.name) &&
         n.name.text === expr.text &&
         n.initializer !== undefined,
     );
     if (decls.length === 0) throw new Error(`cannot resolve identifier ${expr.text} at ${where()}`);
-    return decls.flatMap((d) => resolveStrings(d.initializer as ts.Expression, sf, nodes));
+    return decls.flatMap((d) => resolveStrings(d.initializer as tsAst.Expression, sf, nodes));
   }
-  if (ts.isCallExpression(expr) && ts.isIdentifier(expr.expression)) {
+  if (tsAst.isCallExpression(expr) && tsAst.isIdentifier(expr.expression)) {
     const name = expr.expression.text;
     const fn = nodes.find(
-      (n): n is ts.FunctionDeclaration => ts.isFunctionDeclaration(n) && n.name?.text === name,
+      (n): n is tsAst.FunctionDeclaration =>
+        tsAst.isFunctionDeclaration(n) && n.name?.text === name,
     );
     const type = fn?.type;
-    const members: readonly ts.TypeNode[] =
-      type && ts.isUnionTypeNode(type) ? type.types : type ? [type] : [];
+    const members: readonly tsAst.TypeNode[] =
+      type && tsAst.isUnionTypeNode(type) ? type.types : type ? [type] : [];
     const values = members
-      .filter(ts.isLiteralTypeNode)
+      .filter(tsAst.isLiteralTypeNode)
       .map((t) => t.literal)
-      .filter((l): l is ts.StringLiteral => ts.isStringLiteral(l))
+      .filter((l): l is tsAst.StringLiteral => tsAst.isStringLiteral(l))
       .map((l) => ({ value: l.text, conds: {} }));
     if (values.length === 0) throw new Error(`cannot resolve call ${name}() at ${where()}`);
     return values;
   }
-  if (ts.isTemplateExpression(expr) && expr.templateSpans.length === 1) {
+  if (tsAst.isTemplateExpression(expr) && expr.templateSpans.length === 1) {
     // `content-secrets/${pattern.ruleSlug}`: every string literal assigned to
     // a property of that name in the same file.
     const span = expr.templateSpans[0];
-    if (ts.isPropertyAccessExpression(span.expression)) {
+    if (tsAst.isPropertyAccessExpression(span.expression)) {
       const prop = span.expression.name.text;
       const values = nodes
         .filter(
-          (n): n is ts.PropertyAssignment =>
-            ts.isPropertyAssignment(n) &&
-            ts.isIdentifier(n.name) &&
+          (n): n is tsAst.PropertyAssignment =>
+            tsAst.isPropertyAssignment(n) &&
+            tsAst.isIdentifier(n.name) &&
             n.name.text === prop &&
-            ts.isStringLiteral(n.initializer),
+            tsAst.isStringLiteral(n.initializer),
         )
-        .map((n) => (n.initializer as ts.StringLiteral).text);
+        .map((n) => (n.initializer as tsAst.StringLiteral).text);
       if (values.length > 0) {
         return [...new Set(values)].map((v) => ({
           value: `${expr.head.text}${v}${span.literal.text}`,
@@ -262,52 +290,59 @@ function resolveStrings(expr: ts.Expression, sf: ts.SourceFile, nodes: ts.Node[]
       }
     }
   }
-  throw new Error(`cannot resolve ${ts.SyntaxKind[expr.kind]} at ${where()}`);
+  throw new Error(`cannot resolve ${tsAst.SyntaxKind[expr.kind]} at ${where()}`);
 }
 
 function propertyNamed(
-  obj: ts.ObjectLiteralExpression,
+  obj: tsAst.ObjectLiteralExpression,
   name: string,
-): ts.ObjectLiteralElementLike | undefined {
-  return obj.properties.find((p) => p.name && ts.isIdentifier(p.name) && p.name.text === name);
+): tsAst.ObjectLiteralElementLike | undefined {
+  return obj.properties.find(
+    (p): p is tsAst.ObjectLiteralElementLike & { name: tsAst.Node } =>
+      'name' in p && !!p.name && tsAst.isIdentifier(p.name) && p.name.text === name,
+  );
 }
 
 /** True when the object, or a later `<var>.fix = ...` on the variable it initialises, carries a fix. */
-function objectHasFix(obj: ts.ObjectLiteralExpression, sf: ts.SourceFile): boolean {
+function objectHasFix(obj: tsAst.ObjectLiteralExpression, sf: tsAst.SourceFile): boolean {
   if (propertyNamed(obj, 'fix')) return true;
   for (const p of obj.properties) {
-    if (!ts.isSpreadAssignment(p)) continue;
+    if (!tsAst.isSpreadAssignment(p)) continue;
     let found = false;
-    const visit = (n: ts.Node) => {
+    const visit = (n: tsAst.Node) => {
       if (
-        (ts.isShorthandPropertyAssignment(n) || ts.isPropertyAssignment(n)) &&
-        ts.isIdentifier(n.name) &&
+        (tsAst.isShorthandPropertyAssignment(n) || tsAst.isPropertyAssignment(n)) &&
+        tsAst.isIdentifier(n.name) &&
         n.name.text === 'fix'
       ) {
         found = true;
       }
-      ts.forEachChild(n, visit);
+      n.forEachChild((child) => {
+        visit(child);
+      });
     };
     visit(p);
     if (found) return true;
   }
   const decl = obj.parent;
-  if (ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name)) {
+  if (tsAst.isVariableDeclaration(decl) && tsAst.isIdentifier(decl.name)) {
     const name = decl.name.text;
-    let scope: ts.Node = decl;
-    while (scope.parent && !ts.isBlock(scope)) scope = scope.parent;
+    let scope: tsAst.Node = decl;
+    while (scope.parent && !tsAst.isBlock(scope)) scope = scope.parent;
     let found = false;
-    const visit = (n: ts.Node) => {
+    const visit = (n: tsAst.Node) => {
       if (
-        ts.isBinaryExpression(n) &&
-        n.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-        ts.isPropertyAccessExpression(n.left) &&
+        tsAst.isBinaryExpression(n) &&
+        n.operatorToken.kind === tsAst.SyntaxKind.EqualsToken &&
+        tsAst.isPropertyAccessExpression(n.left) &&
         n.left.name.text === 'fix' &&
         n.left.expression.getText(sf) === name
       ) {
         found = true;
       }
-      ts.forEachChild(n, visit);
+      n.forEachChild((child) => {
+        visit(child);
+      });
     };
     visit(scope);
     return found;
@@ -333,22 +368,18 @@ function collectEmitSites(): EmitSite[] {
         continue;
       }
       if (!entry.name.endsWith('.ts')) continue;
-      const sf = ts.createSourceFile(
-        full,
-        fs.readFileSync(full, 'utf-8'),
-        ts.ScriptTarget.Latest,
-        true,
-      );
+      const sf = parseText(full, fs.readFileSync(full, 'utf-8'));
       const nodes = allNodes(sf);
       for (const n of nodes) {
-        if (!ts.isObjectLiteralExpression(n)) continue;
+        if (!tsAst.isObjectLiteralExpression(n)) continue;
         const idProp = propertyNamed(n, 'ruleId');
-        if (!idProp || !ts.isPropertyAssignment(idProp)) continue;
+        if (!idProp || !tsAst.isPropertyAssignment(idProp)) continue;
         const where = `${path.relative(REPO_ROOT, full)}:${sf.getLineAndCharacterOfPosition(idProp.getStart(sf)).line + 1}`;
         const sevProp = propertyNamed(n, 'severity');
-        let sevExpr: ts.Expression | undefined;
-        if (sevProp && ts.isPropertyAssignment(sevProp)) sevExpr = sevProp.initializer;
-        else if (sevProp && ts.isShorthandPropertyAssignment(sevProp)) sevExpr = sevProp.name;
+        let sevExpr: tsAst.Expression | undefined;
+        if (sevProp && tsAst.isPropertyAssignment(sevProp)) sevExpr = sevProp.initializer;
+        else if (sevProp && tsAst.isShorthandPropertyAssignment(sevProp))
+          sevExpr = sevProp.name as tsAst.Expression;
         if (!sevExpr) throw new Error(`emit site without a severity at ${where}`);
         const ids = resolveStrings(idProp.initializer, sf, nodes);
         const sevs = resolveStrings(sevExpr, sf, nodes);
@@ -535,27 +566,22 @@ describe('catalog severity and fixable match the emit sites', () => {
 // formats[] and clients[] against the scanner / parser.
 // ---------------------------------------------------------------------------
 
-function parseSource(rel: string): { sf: ts.SourceFile; nodes: ts.Node[] } {
+function parseSource(rel: string): { sf: tsAst.SourceFile; nodes: tsAst.Node[] } {
   const full = path.join(REPO_ROOT, rel);
-  const sf = ts.createSourceFile(
-    full,
-    fs.readFileSync(full, 'utf-8'),
-    ts.ScriptTarget.Latest,
-    true,
-  );
+  const sf = parseText(full, fs.readFileSync(full, 'utf-8'));
   return { sf, nodes: allNodes(sf) };
 }
 
 function stringArrayConst(rel: string, name: string): string[] {
   const { nodes } = parseSource(rel);
   const decl = nodes.find(
-    (n): n is ts.VariableDeclaration =>
-      ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === name,
+    (n): n is tsAst.VariableDeclaration =>
+      tsAst.isVariableDeclaration(n) && tsAst.isIdentifier(n.name) && n.name.text === name,
   );
-  if (!decl?.initializer || !ts.isArrayLiteralExpression(decl.initializer)) {
+  if (!decl?.initializer || !tsAst.isArrayLiteralExpression(decl.initializer)) {
     throw new Error(`${name} array literal not found in ${rel}`);
   }
-  return decl.initializer.elements.filter(ts.isStringLiteral).map((e) => e.text);
+  return decl.initializer.elements.filter(tsAst.isStringLiteral).map((e) => e.text);
 }
 
 describe('context formats[] match the scanner', () => {
@@ -578,13 +604,13 @@ describe('mcp-config clients[] match the parser and scanner', () => {
   it('client ids equal the McpClient union in src/core/types.ts', () => {
     const { nodes } = parseSource('src/core/types.ts');
     const alias = nodes.find(
-      (n): n is ts.TypeAliasDeclaration =>
-        ts.isTypeAliasDeclaration(n) && n.name.text === 'McpClient',
+      (n): n is tsAst.TypeAliasDeclaration =>
+        tsAst.isTypeAliasDeclaration(n) && n.name.text === 'McpClient',
     );
-    if (!alias || !ts.isUnionTypeNode(alias.type)) throw new Error('McpClient union not found');
+    if (!alias || !tsAst.isUnionTypeNode(alias.type)) throw new Error('McpClient union not found');
     const union = alias.type.types
-      .filter(ts.isLiteralTypeNode)
-      .map((t) => (t.literal as ts.StringLiteral).text)
+      .filter(tsAst.isLiteralTypeNode)
+      .map((t) => (t.literal as tsAst.StringLiteral).text)
       .sort();
     expect(ids).toEqual(union);
   });
@@ -592,16 +618,18 @@ describe('mcp-config clients[] match the parser and scanner', () => {
   it('client ids equal the values detectClient can return (src/core/mcp-parser.ts)', () => {
     const { nodes } = parseSource('src/core/mcp-parser.ts');
     const fn = nodes.find(
-      (n): n is ts.FunctionDeclaration =>
-        ts.isFunctionDeclaration(n) && n.name?.text === 'detectClient',
+      (n): n is tsAst.FunctionDeclaration =>
+        tsAst.isFunctionDeclaration(n) && n.name?.text === 'detectClient',
     );
     if (!fn) throw new Error('detectClient not found');
     const returned = new Set<string>();
-    const visit = (n: ts.Node) => {
-      if (ts.isReturnStatement(n) && n.expression && ts.isStringLiteral(n.expression)) {
+    const visit = (n: tsAst.Node) => {
+      if (tsAst.isReturnStatement(n) && n.expression && tsAst.isStringLiteral(n.expression)) {
         returned.add(n.expression.text);
       }
-      ts.forEachChild(n, visit);
+      n.forEachChild((child) => {
+        visit(child);
+      });
     };
     visit(fn);
     expect([...returned].sort()).toEqual(ids);
@@ -625,8 +653,8 @@ describe('mcp-config clients[] match the parser and scanner', () => {
   it('every global config is read by scanGlobalMcpConfigs (except the documented exceptions)', () => {
     const { sf, nodes } = parseSource('src/core/scanner.ts');
     const fn = nodes.find(
-      (n): n is ts.FunctionDeclaration =>
-        ts.isFunctionDeclaration(n) && n.name?.text === 'scanGlobalMcpConfigs',
+      (n): n is tsAst.FunctionDeclaration =>
+        tsAst.isFunctionDeclaration(n) && n.name?.text === 'scanGlobalMcpConfigs',
     );
     if (!fn) throw new Error('scanGlobalMcpConfigs not found');
     const text = fn.getText(sf);
