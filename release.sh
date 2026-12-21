@@ -230,10 +230,10 @@ sync_version_files() {
 }
 
 # SKIP_LINT=1 escape hatch -- step 1 skips `pnpm run lint` (package.json `lint`,
-# eslint) and nothing else: typecheck, tests and the build still run.
+# oxlint) and nothing else: typecheck, tests and the build still run.
 #
 # It does NOT route around a broken runner, and the name is inherited rather
-# than earned. Lint here is eslint: pure JS on node, with no native binary to
+# than earned. Lint here is oxlint: pure JS on node, with no native binary to
 # crash, and it exits 0 on MINGW64-ARM64 (measured 2026-09-11). The crash the
 # hatch is named after belongs to a sibling repo's toolchain -- biome's native
 # win32-arm64 executable, which dies on CHECK-shaped runs at SOME versions
@@ -475,7 +475,7 @@ else
 fi
 
 # A crashed linter is not a lint result -- and it is not a pass either. Lint
-# here is eslint: pure JS on node, with no native binary to segfault, and it
+# here is oxlint: pure JS on node, with no native binary to segfault, and it
 # exits 0 on MINGW64-ARM64 (measured 2026-09-11). So a crash from this command
 # is not a known platform quirk to wave through; it means no verdict was
 # produced. A crash shows up two ways: bash reports a SIGSEGV as 139 (128+11,
@@ -504,7 +504,7 @@ else
   fi
   rm -f "$LINT_OUT"
   if [ "$LINT_CRASHED" = "true" ]; then
-    fail "Lint runner CRASHED (exit $LINT_RC) -- no lint verdict was produced, so the release stops here. eslint is pure JS and is not expected to crash on this platform, so investigate rather than skip. As an explicit last resort, SKIP_LINT=1 ./release.sh ${VERSION} releases with lint unverified -- and there is no CI to catch what that misses."
+    fail "Lint runner CRASHED (exit $LINT_RC) -- no lint verdict was produced, so the release stops here. oxlint is pure JS and is not expected to crash on this platform, so investigate rather than skip. As an explicit last resort, SKIP_LINT=1 ./release.sh ${VERSION} releases with lint unverified -- and there is no CI to catch what that misses."
   fi
   fail "Lint failed (exit $LINT_RC)"
 fi

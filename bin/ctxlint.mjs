@@ -91,7 +91,7 @@
  * real.
  *
  * MINIMUM OAM VERSION
- * The latest oam release, 0.25.0 -- bump OAM_MIN when oam ships a newer one.
+ * The latest oam release, 0.27.0 -- bump OAM_MIN when oam ships a newer one.
  * Only the current oam is used and verified; an older one hands off or falls
  * back to Node. The floor is that support policy, not a fix for something the
  * CLI was exposed to. Below 0.9.0 `child_process.execFile` ran its arguments
@@ -123,7 +123,7 @@ import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** Oldest oam this launcher will use. See MINIMUM OAM VERSION above. */
-const OAM_MIN = [0, 25, 0];
+const OAM_MIN = [0, 27, 0];
 
 /**
  * Bound on each `oam --version` probe, so a wedged binary on PATH cannot hang
@@ -267,12 +267,18 @@ function atLeast(v, min) {
  * Strictly-greater replaces, so a tie keeps the earlier candidate.
  *
  * Pure on purpose, like runtimePlan: the choice is testable without binaries.
+ *
+ * @param {{ path: string, version: number[] | null }[]} candidates
+ * @returns {{ path: string, version: number[] } | null}
  */
 function pickNewest(candidates) {
+  /** @type {{ path: string, version: number[] } | null} */
   let best = null;
   for (const candidate of candidates) {
     if (!atLeast(candidate.version, OAM_MIN)) continue;
-    if (!best || !atLeast(best.version, candidate.version)) best = candidate;
+    if (!best || !atLeast(best.version, candidate.version)) {
+      best = /** @type {{ path: string, version: number[] }} */ (candidate);
+    }
   }
   return best;
 }
@@ -383,8 +389,10 @@ function unusableReason(path, version, label = path) {
  */
 function chooseOam() {
   const override = process.env.OAM_BIN;
+  /** @type {string | null} */
   let overrideNote = null;
   let overrideMissing = false;
+  /** @type {(number[] | null)[]} */
   const passedOver = [];
   if (override) {
     if (!existsSync(override)) {
@@ -527,6 +535,7 @@ async function launchChild(cmd, args, onLaunchFailed) {
   // see ALREADY RUNNING ON OAM.
   const hostOamVersion = process.versions.oam;
   const piped = hostOamVersion !== undefined && !atLeast(parseVersion(hostOamVersion), [0, 9, 0]);
+  /** @type {import('node:child_process').ChildProcess | null} */
   let child = null;
   try {
     child = spawn(cmd, args, {
@@ -609,18 +618,23 @@ async function launchChild(cmd, args, onLaunchFailed) {
   // child's process.on("exit") cleanup. The console has already notified the
   // child, so on Windows the timer below is the only kill we issue.
   const ESCALATE_AFTER_MS = 2000;
+  /** @type {ReturnType<typeof setTimeout> | null} */
   let escalation = null;
+  // The launch try/catch above returns on failure, so the child is live here;
+  // the cast only satisfies checkJs's closure narrowing (TS 7 no longer widens
+  // an annotated `let child = null` for closures).
+  const liveChild = /** @type {import('node:child_process').ChildProcess} */ (child);
   function forwardSignals() {
-    for (const sig of ['SIGINT', 'SIGTERM']) {
+    for (const sig of /** @type {NodeJS.Signals[]} */ (['SIGINT', 'SIGTERM'])) {
       process.on(sig, () => {
         // No try/catch: kill() on an already-exited child returns false, it does
         // not throw. It throws only for a signal the platform does not know,
         // which SIGINT/SIGTERM/SIGKILL never are.
-        if (!isWin) child.kill(sig);
+        if (!isWin) liveChild.kill(sig);
         if (escalation) return; // already counting down; further signals are noise
         escalation = setTimeout(() => {
           // Still here after its grace window. Stop waiting on it.
-          child.kill('SIGKILL');
+          liveChild.kill('SIGKILL');
           process.exit(128 + (constants.signals[sig] ?? 15));
         }, ESCALATE_AFTER_MS);
       });

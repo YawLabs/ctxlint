@@ -8,6 +8,12 @@ See [Versioning policy](#versioning-policy) below.
 
 ## [Unreleased]
 
+### Changed
+
+- **The `ctxlint` launcher's oam floor is now 0.27.0, up from 0.25.0.** `OAM_MIN` tracks the latest oam release. An oam host older than 0.27.0 now hands off or falls back to Node instead of running the CLI in-process. 0.27.0's changes are outside the launcher's path (per-invocation lifecycle-script trust for `oam install`, `--enable-source-maps` / `--process-timeout` / `--pending-deprecation` hostable node flags, `process.execArgv` in argv order, `child.unref()`/`ref()`, POSIX `detached` setsid, `windowsVerbatimArguments` honored on non-shell Windows spawns, a capped bytecode cache, cheaper `Hash#update` / `new URL()` / resolver lookups); `oam run`, `oam compile`, `oam check` and `oam self-update` are unchanged. Verified on the installed oam 0.27.0 (aarch64-pc-windows-msvc): `oam run dist/index.js` completed the MCP handshake listing the same seven tools as on Node, and `oam check` left the working tree clean.
+- **Tested with Yaw MCP 1.2.11 or newer**, up from 1.2.10. Yaw MCP 1.2.11 still pins `@yawlabs/mcp-compliance` `0.21.5` exactly, so the grader and `YAW_MCP_COMPLIANCE_RANGE` are unchanged. 1.2.11's changes are the gateway's own oam launch surface (its oam floor to 0.27.0, `--pending-deprecation` / `--process-timeout` hostable flags, the Windows `npx` rewrite gated on the host oam version): nothing server-side changes. All seven ctxlint tools keep their `readOnlyHint` / `destructiveHint` annotations as recorded at 1.2.10.
+- **TypeScript 7.1.2** (devDependency `^6.0.3` -> `^7.1.2`). TypeScript 7 no longer ships the classic in-process compiler API (`ts.createSourceFile` / `ts.forEachChild`), so `src/core/__tests__/catalog-consistency.test.ts` now parses the emit sites and scanner sources through `typescript/sync`'s `API` + `typescript/ast` (`parseText` / `node.forEachChild`), with one worker session opened for the file and closed in `afterAll`; its 225 tests pass. `tsc --noEmit` is clean and the full suite passes.
+
 ## [0.31.1] - 2026-12-16
 
 ### Changed

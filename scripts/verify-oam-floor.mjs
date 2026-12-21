@@ -98,6 +98,7 @@ function chooseOam() {
     if (!version) fail(`OAM_BIN=${process.env.OAM_BIN} did not report a version`);
     return { bin: process.env.OAM_BIN, version };
   }
+  /** @type {{ bin: string, version: number[] } | null} */
   let best = null;
   for (const bin of discoverOamPaths()) {
     const version = versionOf(bin);
