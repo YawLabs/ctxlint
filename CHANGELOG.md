@@ -8,6 +8,8 @@ See [Versioning policy](#versioning-policy) below.
 
 ## [Unreleased]
 
+## [0.31.2] - 2026-12-20
+
 ### Changed
 
 - **The `ctxlint` launcher's oam floor is now 0.27.0, up from 0.25.0.** `OAM_MIN` tracks the latest oam release. An oam host older than 0.27.0 now hands off or falls back to Node instead of running the CLI in-process. 0.27.0's changes are outside the launcher's path (per-invocation lifecycle-script trust for `oam install`, `--enable-source-maps` / `--process-timeout` / `--pending-deprecation` hostable node flags, `process.execArgv` in argv order, `child.unref()`/`ref()`, POSIX `detached` setsid, `windowsVerbatimArguments` honored on non-shell Windows spawns, a capped bytecode cache, cheaper `Hash#update` / `new URL()` / resolver lookups); `oam run`, `oam compile`, `oam check` and `oam self-update` are unchanged. Verified on the installed oam 0.27.0 (aarch64-pc-windows-msvc): `oam run dist/index.js` completed the MCP handshake listing the same seven tools as on Node, and `oam check` left the working tree clean.
