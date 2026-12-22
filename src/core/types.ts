@@ -1,3 +1,5 @@
+import type { RuleId } from './rule-ids.generated.js';
+
 export type Severity = 'error' | 'warning' | 'info';
 
 // Label audit.ts stamps onto the synthetic session-audit FileResult bucket.
@@ -264,7 +266,7 @@ export interface FixAction {
 export interface LintIssue {
   severity: Severity;
   check: CheckName;
-  ruleId?: string;
+  ruleId?: RuleId;
   line: number;
   message: string;
   suggestion?: string;

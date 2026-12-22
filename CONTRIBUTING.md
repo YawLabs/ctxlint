@@ -156,7 +156,7 @@ Edit **`context-lint-rules.json`** (or `mcp-config-lint-rules.json` / `agent-ses
 
 Also add a category entry at the top of the same file if you introduced a new check name. The catalog is consumed by downstream integrations — keep it accurate.
 
-After editing a catalog, run `node scripts/generate-catalog-prose.mjs` (or `pnpm run generate`) to resync the derived rule counts in the spec headers and the README family table. The build (`build.mjs`) fails loudly when those counts have drifted — it deliberately does not rewrite them for you, so the regenerated prose gets reviewed and committed alongside the catalog change.
+After editing a catalog, run `pnpm run generate` (which runs `scripts/generate-catalog-prose.mjs` and `scripts/generate-rule-ids.mjs`) to resync the derived rule counts in the spec headers and README family table and the generated rule-ID union in `src/core/rule-ids.generated.ts` (that union types `LintIssue.ruleId`). The build (`build.mjs`) fails loudly when any of those have drifted — it deliberately does not rewrite them for you, so the regenerated output gets reviewed and committed alongside the catalog change.
 
 ### 5. Write tests
 

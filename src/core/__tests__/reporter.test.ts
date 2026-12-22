@@ -15,6 +15,7 @@ import {
   SESSION_AUDIT_PATH_MARKER,
   SKILL_AUDIT_LABEL,
   SKILL_AUDIT_PATH_MARKER,
+  type FileResult,
   type LintResult,
 } from '../types.js';
 
@@ -968,21 +969,22 @@ describe('formatText — context token accounting excludes MCP configs', () => {
     expect(stripAnsi(formatTokenReport(result))).not.toContain('settings.json');
   });
 
-  const hookRow = (p: string, msg: string) => ({
-    path: p,
-    isSymlink: false,
-    tokens: 0,
-    lines: 12,
-    issues: [
-      {
-        severity: 'warning' as const,
-        check: 'hook-coverage' as const,
-        ruleId: 'hook-coverage/dead-hook',
-        line: 4,
-        message: msg,
-      },
-    ],
-  });
+  const hookRow = (p: string, msg: string) =>
+    ({
+      path: p,
+      isSymlink: false,
+      tokens: 0,
+      lines: 12,
+      issues: [
+        {
+          severity: 'warning' as const,
+          check: 'hook-coverage' as const,
+          ruleId: 'hook-coverage/dead-hook' as const,
+          line: 4,
+          message: msg,
+        },
+      ],
+    }) satisfies FileResult;
 
   it('does not count a hook-coverage settings file as an MCP config', () => {
     const result = makeResult({
