@@ -9,12 +9,12 @@
     "id": "1202330554"
   },
   "websiteUrl": "https://yaw.sh/mcp-servers/ctxlint/",
-  "version": "0.31.2",
+  "version": "0.31.3",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@yawlabs/ctxlint",
-      "version": "0.31.2",
+      "version": "0.31.3",
       "packageArguments": [
         {
           "type": "positional",

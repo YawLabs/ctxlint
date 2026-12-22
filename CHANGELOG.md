@@ -8,6 +8,8 @@ See [Versioning policy](#versioning-policy) below.
 
 ## [Unreleased]
 
+## [0.31.3] - 2026-12-21
+
 ### Changed
 
 - **The `ctxlint` launcher's oam floor is now 0.28.0, up from 0.27.0.** `OAM_MIN` in `bin/ctxlint.mjs` moves to `[0, 28, 0]`; an oam host older than 0.28.0 now hands off or falls back to Node instead of running the CLI in-process. 0.28.0's changes are runtime and package-manager fixes (eval flags in `process.execArgv` / `process._eval`, `Hash#update` on detached views, single-read `windowsVerbatimArguments`, fs.open layout-memo invalidation on write, a code-cache sweep that keeps the newest blob, an O(1) HTTP pool idle reaper, `oam update` skipping missing optional peers, `oam install` pruning extraneous lockfile entries, a missing `OAM_TRUST_FILE` reporting `OAM-PKG0007`); the hostable node-flag tables are byte-identical to 0.27.0. Nothing in ctxlint uses any of those surfaces, so no code change. Verified on the installed oam 0.28.0: `npm run verify:oam-floor` ran initialize + tools/list on `oam run bin/ctxlint.mjs serve` and listed the same seven tools as on Node, and `oam run dist/index.js --mcp-server` completed the handshake with the same seven tools.
