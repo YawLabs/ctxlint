@@ -104,8 +104,18 @@ export function emittedRuleIds() {
   return [...ids].sort();
 }
 
+/** Catalog rule IDs are `category/slug`, lowercase kebab-case (see the catalog schema). */
+const RULE_ID_RE = /^[a-z0-9-]+\/[a-z0-9-]+$/;
+
 function quoteList(ids) {
-  return ids.map((id) => `  '${id}',`).join('\n');
+  return ids
+    .map((id) => {
+      if (!RULE_ID_RE.test(id)) {
+        throw new Error(`rule ID ${JSON.stringify(id)} does not match ${RULE_ID_RE}`);
+      }
+      return `  '${id}',`;
+    })
+    .join('\n');
 }
 
 /** The exact text of src/core/rule-ids.generated.ts. */
@@ -139,8 +149,12 @@ export function computeRuleIdsTarget() {
   let current = '';
   try {
     current = readFileSync(file, 'utf-8');
-  } catch {
-    // A missing generated file is drift: the next --check (or build) fails.
+  } catch (err) {
+    // Only a MISSING generated file is drift: the next --check (or build)
+    // treats it as out of sync. Any other read failure (permissions, a
+    // directory, a locked file) is a real error and must not be reported as
+    // "out of sync", which would send the user to regenerate for no reason.
+    if (/** @type {{ code?: string }} */ (err)?.code !== 'ENOENT') throw err;
   }
   return { file, current, generated: renderRuleIdsFile() };
 }
