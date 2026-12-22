@@ -11,6 +11,7 @@
 import { build } from 'esbuild';
 import { readFileSync } from 'node:fs';
 import { computeTargets } from './scripts/generate-catalog-prose.mjs';
+import { computeRuleIdsTarget } from './scripts/generate-rule-ids.mjs';
 import { relative } from 'node:path';
 
 // Generate-from-catalog drift gate: the spec count headers + README family-table
@@ -28,6 +29,21 @@ import { relative } from 'node:path';
     for (const t of drifted) console.error('  ' + relative(process.cwd(), t.file));
     console.error(
       'Run `node scripts/generate-catalog-prose.mjs` (pnpm run generate), review, and commit the result.',
+    );
+    process.exit(1);
+  }
+}
+
+// Same gate for the generated rule-ID union (src/core/rule-ids.generated.ts):
+// LintIssue.ruleId is typed from it, so a stale file would let a check emit a
+// ruleId the catalogs no longer publish, or reject one they just added.
+{
+  const { file, current, generated } = computeRuleIdsTarget();
+  if (current !== generated) {
+    console.error('The generated rule-ID union is out of sync with the rule catalogs:');
+    console.error('  ' + relative(process.cwd(), file));
+    console.error(
+      'Run `node scripts/generate-rule-ids.mjs` (pnpm run generate), review, and commit the result.',
     );
     process.exit(1);
   }

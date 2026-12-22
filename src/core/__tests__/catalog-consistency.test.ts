@@ -5,12 +5,15 @@ import { API as TsApi } from 'typescript/sync';
 import { afterAll, describe, it, expect } from 'vitest';
 import { ALL_SESSION_CHECKS } from '../audit.js';
 import { CATALOGS, REPO_ROOT, readCatalog, ruleCount, type CatalogMeta } from '../catalog-meta.js';
+import { CATALOG_RULE_IDS, RULE_IDS } from '../rule-ids.generated.js';
 // The prose generator (build.mjs's source of truth) keeps its OWN duplicate
 // CATALOGS list. Import it here so drift between the two hand-maintained lists
 // fails CI. It is plain .mjs (no TS) so build.mjs can call it without a compile
 // step; vitest loads the .mjs directly here.
 // @ts-expect-error generate-catalog-prose.mjs is plain JS with no type declarations
 import * as prose from '../../../scripts/generate-catalog-prose.mjs';
+// @ts-expect-error generate-rule-ids.mjs is plain JS with no type declarations
+import * as ruleIds from '../../../scripts/generate-rule-ids.mjs';
 
 const PROSE_CATALOGS: ReadonlyArray<{ catalog: string; spec: string | null; label: string }> =
   prose.CATALOGS;
@@ -434,30 +437,11 @@ describe('emit-site extraction (self-test)', () => {
  * into one slug per cap dimension. This map IS the published correspondence
  * (documented in AGENT_SESSION_LINT_SPEC.md section 3); the tests below pin
  * it against both the catalog and the ruleIds in the implementation, so
- * neither side can drift without failing CI.
+ * neither side can drift without failing CI. The alias tables live in
+ * scripts/generate-rule-ids.mjs (which generated src/core/rule-ids.generated.ts),
+ * so the test and the generator share one copy.
  */
-const SESSION_IMPL_RULE_IDS: Record<string, string[]> = {
-  'session/missing-secret': ['session-missing-secret/missing-secret'],
-  'session/diverged-file': ['session-diverged-file/diverged-file'],
-  'session/missing-workflow': ['session-missing-workflow/missing-workflow'],
-  'session/stale-memory': ['session-stale-memory/stale-memory'],
-  'session/duplicate-memory': ['session-duplicate-memory/duplicate-memory'],
-  'session/consecutive-repeat': ['session-loop-detection/consecutive-repeat'],
-  'session/cyclic-pattern': ['session-loop-detection/cyclic-pattern'],
-  'session/memory-index-overflow': [
-    'session-memory-index-overflow/line-overflow',
-    'session-memory-index-overflow/byte-overflow',
-  ],
-  'session/shared-temp-path': ['session-shared-temp-path/shared-temp-path'],
-  'session/unverified-gate-claimed-clean': [
-    'session-unverified-gate-claimed-clean/unverified-gate-claimed-clean',
-  ],
-  'session/default-branch-accumulation': [
-    'session-default-branch-accumulation/default-branch-accumulation',
-  ],
-  'session/unresolvable-sha': ['session-unresolvable-sha/unresolvable-sha'],
-  'session/large-read': ['session-large-read/large-read'],
-};
+const SESSION_IMPL_RULE_IDS: Record<string, string[]> = ruleIds.SESSION_IMPL_RULE_IDS;
 
 /**
  * Context-pillar ruleId mapping. Only the `ci` rules diverge: the catalog
@@ -467,10 +451,7 @@ const SESSION_IMPL_RULE_IDS: Record<string, string[]> = {
  * and pinned here (a reader grepping src/ for `ci/no-release-docs` finds
  * nothing and would otherwise conclude the catalog has drifted).
  */
-const CI_IMPL_RULE_IDS: Record<string, string[]> = {
-  'ci/no-release-docs': ['ci-coverage/no-release-docs'],
-  'ci/undocumented-secret': ['ci-secrets/undocumented-secret'],
-};
+const CI_IMPL_RULE_IDS: Record<string, string[]> = ruleIds.CI_IMPL_RULE_IDS;
 
 /** Catalog id -> emitted ruleIds, for every pillar. */
 function implIdsFor(pillar: Pillar, catalogId: string): string[] {
@@ -505,6 +486,16 @@ describe('catalog rule ids map two-way onto emitted ruleIds', () => {
       ).toEqual([...new Set(mapped)].sort());
     });
   }
+
+  it('the generated rule-ID union matches the catalogs and every emit site', () => {
+    // src/core/rule-ids.generated.ts is what types LintIssue.ruleId; a stale
+    // generated file would either reject a rule just added to a catalog or keep
+    // a removed one accepted. Pin it against the catalogs, the generator's own
+    // derived lists, and the ruleIds the checks actually emit (from the AST).
+    expect([...CATALOG_RULE_IDS]).toEqual(ruleIds.catalogRuleIds());
+    expect([...RULE_IDS]).toEqual(ruleIds.emittedRuleIds());
+    expect([...RULE_IDS]).toEqual([...new Set(SITES.map((s) => s.ruleId))].sort());
+  });
 
   it('every session check module is listed in ALL_SESSION_CHECKS and dispatched', () => {
     // A check can be fully implemented, catalogued, mapped and unit-tested and

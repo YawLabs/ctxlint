@@ -1,6 +1,15 @@
 import type { ParsedContextFile, LintIssue } from '../types.js';
+import type { RuleId } from '../rule-ids.generated.js';
 import { classifyLines } from '../../utils/markdown.js';
 import { SECRET_FORMATS, secretFormat, type SecretFormat } from '../secret-patterns.js';
+
+/**
+ * The slugs still to be prefixed with `content-secrets/`, derived from the
+ * generated RuleId union so a slug that names no catalog rule is a compile
+ * error at its PATTERNS entry instead of a silently untyped `ruleId`.
+ */
+type ContentSecretsSlug =
+  Extract<RuleId, `content-secrets/${string}`> extends `content-secrets/${infer S}` ? S : never;
 
 /**
  * Content-secret detection for context files (CLAUDE.md / AGENTS.md /
@@ -23,7 +32,7 @@ import { SECRET_FORMATS, secretFormat, type SecretFormat } from '../secret-patte
 
 interface SecretPattern extends SecretFormat {
   /** Stable label slugged into ruleId. */
-  ruleSlug: string;
+  ruleSlug: ContentSecretsSlug;
   /** Human-readable name for the message field. */
   label: string;
 }
