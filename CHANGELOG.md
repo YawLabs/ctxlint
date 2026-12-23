@@ -8,6 +8,11 @@ See [Versioning policy](#versioning-policy) below.
 
 ## [Unreleased]
 
+### Changed
+
+- **The `ctxlint` launcher's oam floor is now 0.29.0, up from 0.28.0.** `OAM_MIN` in `bin/ctxlint.mjs` moves to `[0, 29, 0]`; an oam host older than 0.29.0 now hands off or falls back to Node instead of running the CLI in-process. 0.29.0 changes no runtime behavior: the v0.28.0..v0.29.0 diff is conformance-harness only (`xtask/` -- the #546 watchdog-probe distinction and two HTTP/2 GOAWAY cases), with every `crates/` runtime file byte-identical between the tags (measured on the local oam checkout), so nothing in the launcher calls anything new. Verified on the installed oam 0.29.0 (`oam --version` -> "oam 0.29.0") hosted as `oam run dist/index.js`: a full MCP handshake, typecheck clean, suite green. 0.28.0 and older are now below the floor and passed over.
+- **Tested with Yaw MCP 1.2.13 or newer**, up from 1.2.12. Yaw MCP 1.2.13 still pins `@yawlabs/mcp-compliance` `0.21.5` exactly, so the grader and `YAW_MCP_COMPLIANCE_RANGE` are unchanged; `YAW_MCP_MIN` in `scripts/check-yaw-mcp-floor.mjs` and the README claim move to 1.2.13. 1.2.13's changes are the gateway's own oam floor moving to 0.29.0 plus re-measured 0.29.0 notes: nothing in the server-repo contract changes.
+
 ## [0.31.3] - 2026-12-21
 
 ### Changed
