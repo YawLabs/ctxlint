@@ -8,6 +8,8 @@ See [Versioning policy](#versioning-policy) below.
 
 ## [Unreleased]
 
+## [0.31.4] - 2026-12-23
+
 ### Changed
 
 - **The `ctxlint` launcher's oam floor is now 0.29.0, up from 0.28.0.** `OAM_MIN` in `bin/ctxlint.mjs` moves to `[0, 29, 0]`; an oam host older than 0.29.0 now hands off or falls back to Node instead of running the CLI in-process. 0.29.0 changes no runtime behavior: the v0.28.0..v0.29.0 diff is conformance-harness only (`xtask/` -- the #546 watchdog-probe distinction and two HTTP/2 GOAWAY cases), with every `crates/` runtime file byte-identical between the tags (measured on the local oam checkout), so nothing in the launcher calls anything new. Verified on the installed oam 0.29.0 (`oam --version` -> "oam 0.29.0") hosted as `oam run dist/index.js`: a full MCP handshake, typecheck clean, suite green. 0.28.0 and older are now below the floor and passed over.
